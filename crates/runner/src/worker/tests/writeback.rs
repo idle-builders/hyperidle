@@ -188,24 +188,115 @@ async fn an_edit_is_saved_with_its_version_and_the_next_one_with_the_new() {
     rig.write("knowledge/note.md", "again");
     assert_eq!(rig.save(&mut files).await, [edit("one", 2, "again")]);
 
-    // Rewriting the same text still sends an edit, as in the old app.
+    // The same text written again changes nothing.
     rig.write("knowledge/note.md", "again");
-    assert_eq!(rig.save(&mut files).await, [edit("one", 3, "again")]);
     assert_eq!(rig.save(&mut files).await, [] as [Value; 0]);
 
     // Removing and rewriting between two looks updates the same tracked document.
     fs::remove_file(rig.path("knowledge/note.md")).unwrap();
     rig.write("knowledge/note.md", "reborn");
-    assert_eq!(rig.save(&mut files).await, [edit("one", 4, "reborn")]);
+    assert_eq!(rig.save(&mut files).await, [edit("one", 3, "reborn")]);
+}
+
+/// The document as `search_documents` gives it.
+fn row(version: i64, body: &str) -> (u16, Value) {
+    let data = json!([{"id":"one","version":version,"body":body}]);
+    (200, json!({"ok":true,"data":data}))
 }
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
-async fn a_stale_edit_is_dropped_and_the_next_one_goes_through() {
+async fn what_a_person_wrote_meanwhile_stays_beside_what_the_agent_writes() {
     let rig = Rig::new().await;
     let mut files = rig.files(&[("one", "knowledge/note.md")], None);
     rig.answer(refused("stale"));
-    rig.write("knowledge/note.md", "competing");
+    rig.answer(row(7, "person\nstart"));
+    rig.write("knowledge/note.md", "start\nagent");
+    assert_eq!(
+        rig.save(&mut files).await,
+        [
+            edit("one", 1, "start\nagent"),
+            json!({"ids":["one"]}),
+            edit("one", 7, "person\nstart\nagent"),
+        ]
+    );
+    // The file still lacks the person's line: the next save must not take it away.
+    rig.write("knowledge/note.md", "start\nagent\nmore");
+    assert_eq!(
+        rig.save(&mut files).await,
+        [edit("one", 8, "person\nstart\nagent\nmore")]
+    );
+    rig.write("knowledge/note.md", "start");
+    assert_eq!(
+        rig.save(&mut files).await,
+        [edit("one", 9, "person\nstart")]
+    );
+    rig.write("knowledge/note.md", "");
+    assert_eq!(rig.save(&mut files).await, [edit("one", 10, "person\n")]);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn the_last_save_survives_five_collisions_without_another_file_write() {
+    let rig = Rig::new().await;
+    let mut files = rig.files(&[("one", "knowledge/note.md")], None);
+    for version in 2..7 {
+        rig.answer(refused("stale"));
+        rig.answer(row(version, "person\nstart"));
+    }
+    rig.write("knowledge/note.md", "start\nagent");
+    let ended = CancellationToken::new();
+    ended.cancel();
+    files.follow(&rig.actions, &rig.db, "s", &ended).await;
+    let sent = rig.sent();
+    assert_eq!(sent.last(), Some(&edit("one", 6, "person\nstart\nagent")));
+    assert_eq!(sent.len(), 11);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn a_sixth_collision_ends_the_batch() {
+    let rig = Rig::new().await;
+    let mut files = rig.files(&[("one", "knowledge/note.md")], None);
+    for version in 2..7 {
+        rig.answer(refused("stale"));
+        rig.answer(row(version, "person\nstart"));
+    }
+    rig.answer(refused("stale"));
+    rig.write("knowledge/note.md", "start\nagent");
+    assert_eq!(rig.save(&mut files).await.len(), 11);
+    assert_eq!(rig.save(&mut files).await, [] as [Value; 0]);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn a_stripped_title_does_not_change_the_next_insertion() {
+    let rig = Rig::new().await;
+    let mut files = rig.files(&[("one", "knowledge/note.md")], None);
+    rig.answer((
+        200,
+        json!({"ok":true,"data":{"document":{"version":2,"body":"start"}}}),
+    ));
+    rig.write("knowledge/note.md", "# Note\n\nstart");
+    rig.save(&mut files).await;
+    rig.write("knowledge/note.md", "# Note\n\nintro\nstart");
+    assert_eq!(rig.save(&mut files).await, [edit("one", 2, "intro\nstart")]);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn a_stale_save_of_an_app_page_is_dropped_and_the_next_one_goes_through() {
+    let rig = Rig::new().await;
+    // A title with an extension supplies the filename even for an HTML document.
+    rig.write("knowledge/page.md", "start");
+    let page = json!({"version":1,"source_path":"knowledge/page.md","format":"html"});
+    rig.write(
+        ".fabric/manifest.json",
+        &json!({"items":{"one":page}}).to_string(),
+    );
+    let mut files = Files::open(rig.dir.path(), None).unwrap();
+    rig.answer(refused("stale"));
+    rig.write("knowledge/page.md", "competing");
     assert_eq!(
         rig.save(&mut files).await,
         [edit("one", 1, "competing"), json!({"ids":["one"]})]
@@ -215,7 +306,7 @@ async fn a_stale_edit_is_dropped_and_the_next_one_goes_through() {
         [] as [Value; 0],
         "not sent again"
     );
-    rig.write("knowledge/note.md", "later");
+    rig.write("knowledge/page.md", "later");
     assert_eq!(rig.save(&mut files).await, [edit("one", 7, "later")]);
 }
 
@@ -346,7 +437,14 @@ async fn a_moved_document_only_moves_unless_it_is_about_a_person() {
         task(),
     );
     rig.rename("knowledge/One_aaaaaaaa.md", "knowledge/Top/One_aaaaaaaa.md");
-    rig.write("knowledge/Top/One_aaaaaaaa.md", "moved and changed");
+    rig.write("knowledge/Top/One_aaaaaaaa.md", "start\nmoved and changed");
+    // The move answers with the text a person has written meanwhile.
+    rig.answer((
+        200,
+        json!({"ok":true,"data":[{"id":"top","scopeKind":"team"}]}),
+    ));
+    let theirs = json!({"version":2,"body":"person\nstart"});
+    rig.answer((200, json!({"ok":true,"data":{"document":theirs}})));
     assert_eq!(
         rig.save(&mut files).await,
         [
@@ -354,8 +452,11 @@ async fn a_moved_document_only_moves_unless_it_is_about_a_person() {
             json!({"id":"one","parent":{"kind":"document","id":"top"}}),
         ]
     );
-    rig.write("knowledge/Top/One_aaaaaaaa.md", "then written");
-    assert_eq!(rig.save(&mut files).await, [edit("one", 1, "then written")]);
+    rig.write("knowledge/Top/One_aaaaaaaa.md", "start\nthen written");
+    assert_eq!(
+        rig.save(&mut files).await,
+        [edit("one", 2, "person\nstart\nthen written")]
+    );
 
     rig.rename("knowledge/Top/One_aaaaaaaa.md", "knowledge/Uno_aaaaaaaa.md");
     assert_eq!(
@@ -367,7 +468,8 @@ async fn a_moved_document_only_moves_unless_it_is_about_a_person() {
         "knowledge/people/Ann_bbbbbbbb.md",
         "knowledge/Top/Ann_bbbbbbbb.md",
     );
-    assert_eq!(rig.save(&mut files).await, [edit("about", 1, "start")]);
+    rig.write("knowledge/Top/Ann_bbbbbbbb.md", "about Ann");
+    assert_eq!(rig.save(&mut files).await, [edit("about", 1, "about Ann")]);
 
     // Copying a tracked file while the original stays creates a new document, never moves it.
     fs::copy(
@@ -379,7 +481,10 @@ async fn a_moved_document_only_moves_unless_it_is_about_a_person() {
         rig.save(&mut files).await,
         [
             json!({"ids":["top"]}),
-            under(new_doc("Uno aaaaaaaa", "markdown", "then written"), "top"),
+            under(
+                new_doc("Uno aaaaaaaa", "markdown", "start\nthen written"),
+                "top"
+            ),
         ]
     );
 
@@ -734,13 +839,15 @@ fn what_it_writes_is_on_the_server_while_it_runs_and_the_rest_before_it_is_repor
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
-fn a_change_by_someone_else_wins_once() {
+fn what_someone_else_wrote_meanwhile_stays_beside_the_agents_words() {
     let (h, mut ws) = queued("wb_stale");
     let go = Arc::new(tokio::sync::Notify::new());
     let mut worker = writer(&h, go.clone(), None, false);
     worker.tick().unwrap();
-    ws.batch_execute("UPDATE documents SET body='person edit', version=2 WHERE id='racing'")
-        .unwrap();
+    ws.batch_execute(
+        "UPDATE documents SET body=E'original\\n\\nperson edit', version=2 WHERE id='racing'",
+    )
+    .unwrap();
     wait_until(Duration::from_secs(10), || {
         body(&mut ws, "edited") == "while running"
     });
@@ -749,7 +856,7 @@ fn a_change_by_someone_else_wins_once() {
         worker.active[0].turn.is_finished()
     });
     worker.tick().unwrap();
-    assert_eq!(body(&mut ws, "racing"), "person edit");
+    assert_eq!(body(&mut ws, "racing"), "my draft\n\nperson edit");
     assert_eq!(body(&mut ws, "quiet"), "original");
     assert_eq!(text(&mut h.local(), "SELECT state FROM sessions"), "done");
     assert!(!h.spaces.path().join(".unsaved").exists());
