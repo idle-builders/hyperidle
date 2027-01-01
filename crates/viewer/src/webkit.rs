@@ -65,7 +65,7 @@ fn sealed(web: &WKWebView, direct: &str, name: &str, resize: impl Fn(f64)) {
 fn show(window: &NSWindow) {
     window.setAlphaValue(0.);
     window.setIgnoresMouseEvents(true);
-    window.orderFront(None);
+    window.orderBack(None);
 }
 
 /// A window with a plain view in it, as Rune gives a place to an app.
@@ -245,7 +245,8 @@ objc2::define_class!(
     }
 );
 
-/// The mouse's Back and Forward buttons over a page are the app's; the middle one is the page's.
+/// The mouse's extra buttons (Back, Forward and beyond) over a page are the app's; the middle one
+/// is the page's.
 #[cfg(target_os = "macos")]
 fn hands_on_back_and_forward(mtm: MainThreadMarker) {
     #[repr(C)]
@@ -270,7 +271,7 @@ fn hands_on_back_and_forward(mtm: MainThreadMarker) {
         let around: Retained<Around> =
             msg_send![super(Around::alloc(mtm).set_ivars(())), initWithFrame: rect];
         let view = open_in(&around, "<p>Page</p>");
-        for button in [2, 3, 4] {
+        for button in [2, 3, 4, 5] {
             // kCGEventOtherMouseDown and kCGEventOtherMouseUp.
             for kind in [25, 26] {
                 let raw = CGEventCreateMouseEvent(std::ptr::null(), kind, NSPoint::ZERO, button);
@@ -284,7 +285,7 @@ fn hands_on_back_and_forward(mtm: MainThreadMarker) {
             }
         }
     }
-    assert_eq!(REACHED.with(|all| all.take()), [3, -3, 4, -4]);
+    assert_eq!(REACHED.with(|all| all.take()), [3, -3, 4, -4, 5, -5]);
     println!("Back and Forward over a page reach the app");
 }
 

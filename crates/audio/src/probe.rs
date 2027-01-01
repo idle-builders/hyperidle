@@ -1124,7 +1124,7 @@ pub(crate) fn window(mtm: MainThreadMarker) -> Retained<NSWindow> {
     };
     window.setAlphaValue(0.);
     window.setIgnoresMouseEvents(true);
-    window.orderFrontRegardless();
+    window.orderBack(None);
     window
 }
 
@@ -1190,6 +1190,15 @@ fn verify_in_the_apps_window(window: &NSWindow) {
         e["state"] == if shown { "visible" } else { "hidden" }
     });
     println!("window shown by macOS: {shown}");
+    // Playback keeps WebKit awake by itself. A call waiting alone must also stay awake.
+    window.orderOut(None);
+    let waiting = Instant::now();
+    until("waiting for a peer while hidden", &[&a], |_, e| {
+        e["type"] == "seen"
+            && e["state"] == "hidden"
+            && waiting.elapsed() >= Duration::from_secs(12)
+    });
+    window.orderBack(None);
     let flow = |what: &str| {
         let mut heard = [false; 2];
         until(what, &[&a, &b], |i, e| {
