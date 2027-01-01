@@ -100,6 +100,13 @@ fn their_changes_come_in_beside_mine() {
             "| a | b |\n| --- | --- |\n| c | dy |",
             "| a | b |\n| --- | --- |\n| cx | dy |\n",
         ),
+        // Written by a program in another spelling, which is no change of mine.
+        (
+            "* a\n* b\n\nend",
+            ("end", "x"),
+            "* a\n* bee\n\nend",
+            "- a\n- bee\n\nendx",
+        ),
         // The whole text replaced under my typing: what I wrote in stays.
         ("one\n\ntwo", ("two", " mine"), "# new", "# new\n\ntwo mine"),
         // Words at the end of an empty document, both.

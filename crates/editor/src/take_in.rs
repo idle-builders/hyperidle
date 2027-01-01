@@ -121,10 +121,14 @@ impl Editor {
     /// changed.
     pub fn take_in(&mut self, base: &str, theirs: &str) -> bool {
         let mine = self.save();
-        let merged = if mine == base {
+        // All read and written once: that an agent writes `*` where I write `-`, or that a list
+        // spreads out when it is read, is no change of mine.
+        let spelled = |text: &str| write::write(&read(text));
+        let (from, here) = (spelled(base), spelled(&mine));
+        let merged = if here == from {
             theirs.to_owned()
         } else {
-            lines(base, &mine, theirs)
+            lines(&from, &here, &spelled(theirs))
         };
         if merged == mine {
             return false;

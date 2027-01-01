@@ -18,8 +18,17 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
     }
     let [base, mine, theirs] = [base, mine, theirs].map(|s| s.split('\n').collect::<Vec<_>>());
     let (m, t) = (changes(&base, &mine), changes(&base, &theirs));
+    let moved = moved_into_lost(&base, [&mine, &theirs], [&m, &t]);
     let mut out: Vec<Cow<str>> = Vec::new();
     for i in 0..=base.len() {
+        // A line kept though its side deleted it keeps what parted it from the one before.
+        let parted = i > 0 && base[i - 1].trim().is_empty();
+        let keep = |out: &mut Vec<Cow<'_, str>>, kept: &str| {
+            if parted && out.last().is_some_and(|l| !l.trim().is_empty()) {
+                out.push("".into());
+            }
+            out.push(kept.to_owned().into());
+        };
         let ours: Vec<&str> = m.put[i].iter().map(|&j| mine[j]).collect();
         let others: Vec<&str> = t.put[i].iter().map(|&j| theirs[j]).collect();
         let start = ours
@@ -48,8 +57,8 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
             } else {
                 cells(was, mine, theirs).map_or(mine.into(), Cow::from)
             }),
-            (Some(kept), None) if stays(kept, was, &m, i) => out.push(kept.into()),
-            (None, Some(kept)) if stays(kept, was, &t, i) => out.push(kept.into()),
+            (Some(kept), None) if moved[i] || stays(kept, was, &m, i) => keep(&mut out, kept),
+            (None, Some(kept)) if stays(kept, was, &t, i) => keep(&mut out, kept),
             _ => {}
         }
     }
@@ -61,6 +70,35 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
 fn stays(kept: &str, was: &str, side: &Changes, i: usize) -> bool {
     let parts = !side.put[i].is_empty() || !side.put[i + 1].is_empty();
     key(kept) != key(was) || kept.trim().is_empty() && parts
+}
+
+/// Which lines they deleted by joining them to one that loses to mine: the words stand nowhere
+/// else, so these stay, with all they deleted around them.
+fn moved_into_lost(base: &[&str], sides: [&[&str]; 2], [m, t]: [&Changes; 2]) -> Vec<bool> {
+    let line = |side: usize, to: Option<usize>| to.map(|j| sides[side][j]);
+    let mut out = vec![false; base.len()];
+    let mut from = 0;
+    // Their changes in stretches, each up to a line they left alone.
+    while from < base.len() {
+        let same = |i: usize| line(1, t.to[i]).is_some_and(|l| key(l) == key(base[i]));
+        let to = (from..base.len()).find(|&i| same(i)).unwrap_or(base.len());
+        let gone: Vec<&str> = (from..to)
+            .filter(|&i| t.to[i].is_none())
+            .map(|i| words(base[i]))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let took = (from..to).any(|i| {
+            let (mine, theirs) = (line(0, m.to[i]), line(1, t.to[i]));
+            mine.zip(theirs).is_some_and(|(mine, theirs)| {
+                key(mine) != key(base[i])
+                    && key(mine) != key(theirs)
+                    && gone.iter().any(|w| theirs.contains(w))
+            })
+        });
+        out[from..to].fill(took);
+        from = to + 1;
+    }
+    out
 }
 
 /// A line without the number of an ordered list item, as one new item renumbers all after it,
@@ -174,18 +212,20 @@ pub fn ends(a: &str, b: &str) -> (usize, usize) {
     (start, end)
 }
 
-/// How likely `b` is a changed form of `a`, 0 for not at all. Markers around the words say
-/// nothing.
+/// A line without the markers around its words.
+fn words(line: &str) -> &str {
+    // A tick box's `x` is a marker too.
+    let line = line.trim_start_matches([' ', '>', '-']);
+    let line = line.strip_prefix("[x] ").unwrap_or(line);
+    line.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// How likely `b` is a changed form of `a`, 0 for not at all.
 fn likeness(a: &str, b: &str) -> usize {
     if a == b {
         return a.len() * 3 + 2;
     }
-    let [a, b] = [a, b].map(|s| {
-        // A tick box's `x` is a marker too.
-        let s = s.trim_start_matches([' ', '>', '-']);
-        let s = s.strip_prefix("[x] ").unwrap_or(s);
-        s.trim_matches(|c: char| !c.is_alphanumeric())
-    });
+    let [a, b] = [a, b].map(words);
     let (start, end) = ends(a, b);
     // The same start counts double: a joined or split line goes on as its first part.
     let shared = start * 2 + end;
@@ -358,6 +398,11 @@ mod tests {
             // Their new line before the one they changed does not cost it.
             ("ant", "ant1", "new/ant2", "new/ant1"),
             ("ant", "ant1", "ant2/new", "ant1/new"),
+            // They joined the next line to the one that is mine: its words stand nowhere else.
+            ("ant//bee/c", "ant1//bee/c", "antbee/c", "ant1//bee/c"),
+            ("- ant/- bee", "- ant1/- bee", "- antbee", "- ant1/- bee"),
+            ("ant//bee/c", "ant//bee1/c", "antbee/c", "antbee//bee1/c"),
+            ("ant//bee/c", "ant1//bee/c", "ant2/c", "ant1/c"),
             // Two lines rewritten into one place, neither like the old one: both stay.
             ("a/old/c", "a/xx/c", "a/yy/c", "a/yy/xx/c"),
             // A new item renumbers the others, which is no change of theirs.
