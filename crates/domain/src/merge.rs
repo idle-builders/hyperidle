@@ -12,11 +12,10 @@ const PAIRS: usize = 250_000;
 /// counts once. A line both changed is mine; one that was deleted by one and changed by the
 /// other stays, changed. What both put in at one place stays, theirs first.
 pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
-    // With nothing before, two writers' first words are two paragraphs, not one of two lines.
-    if base.is_empty() && mine != theirs && !mine.is_empty() && !theirs.is_empty() {
-        return format!("{theirs}\n\n{mine}");
+    let [mut base, mine, theirs] = [base, mine, theirs].map(|s| s.split('\n').collect::<Vec<_>>());
+    if base == [""] && mine != [""] && theirs != [""] {
+        base.clear();
     }
-    let [base, mine, theirs] = [base, mine, theirs].map(|s| s.split('\n').collect::<Vec<_>>());
     let (m, t) = (changes(&base, &mine), changes(&base, &theirs));
     let moved = moved_into_lost(&base, [&mine, &theirs], [&m, &t]);
     let mut out: Vec<Cow<str>> = Vec::new();
@@ -38,11 +37,15 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
         let mut start = ours.iter().zip(&others).take_while(alike).count();
         let (a, b) = (&ours[start..], &others[start..]);
         let mut end = a.iter().rev().zip(b.iter().rev()).take_while(alike).count();
-        if !a.is_empty() && !b.is_empty() {
+        if end < a.len().min(b.len()) {
             end -= a[a.len() - end..].iter().take_while(blank).count();
             start -= ours[..start].iter().rev().take_while(blank).count();
         }
         out.extend(others[..others.len() - end].iter().map(|&l| l.into()));
+        // Two writers' first words are two paragraphs.
+        if base.is_empty() && start == 0 && end == 0 {
+            out.push("".into());
+        }
         out.extend(ours[start..].iter().map(|&l| l.into()));
         let Some(&was) = base.get(i) else {
             break;
@@ -102,15 +105,17 @@ fn moved_into_lost(base: &[&str], sides: [&[&str]; 2], [m, t]: [&Changes; 2]) ->
 }
 
 /// A line without the number of an ordered list item, as one new item renumbers all after it,
-/// and without the spaces around it: a tenth item moves all others in by one.
-fn key(line: &str) -> &str {
+/// and without the spaces around it: a tenth item moves all others in by one. Lines of code that
+/// differ only in such a number count as one line too.
+fn key(line: &str) -> (Option<usize>, &str) {
     let line = line.trim();
     let item = line.trim_start_matches([' ', '>']);
     let rest = item.trim_start_matches(|c: char| c.is_ascii_digit());
     if rest.len() < item.len() && (rest.starts_with(". ") || rest.starts_with(") ")) {
-        rest
+        let quotes = line[..line.len() - item.len()].matches('>').count();
+        (Some(quotes), rest)
     } else {
-        line
+        (None, line)
     }
 }
 
@@ -176,7 +181,9 @@ fn changes(base: &[&str], side: &[&str]) -> Changes {
         .collect();
     for (a, b) in anchors.into_iter().chain([(base.len(), side.len())]) {
         let mut next = (i, j);
-        for (x, y) in pairs(&keys[0][i..a], &keys[1][j..b]) {
+        let [x, y] =
+            [&keys[0][i..a], &keys[1][j..b]].map(|k| k.iter().map(|k| k.1).collect::<Vec<_>>());
+        for (x, y) in pairs(&x, &y) {
             let (x, y) = (i + x, j + y);
             // New lines stand as early as they can, so that both sides agree on where.
             out.put[next.0].extend(next.1..y);
@@ -395,6 +402,11 @@ mod tests {
             ("a", "a/b/c", "a/d/c", "a/d/b/c"),
             ("a", "a//x//y", "a//x//z", "a//x//z//y"),
             ("", "x", "y", "y//x"),
+            ("a", "a//x", "a//y//x", "a//y//x"),
+            ("", "題//甲", "題//乙", "題//乙//甲"),
+            ("", "甲//😀", "乙//😀", "乙//甲//😀"),
+            ("a", "a/> 1. cat", "a/1. cat", "a/1. cat/> 1. cat"),
+            ("a", "a/. cat", "a/1. cat", "a/1. cat/. cat"),
             ("ant", "ant ", "ant more", "ant more"),
             ("a", "a//x", "a//y", "a//y//x"),
             // Their new line before the one they changed does not cost it.
