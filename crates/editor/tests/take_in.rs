@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::mem::discriminant;
 use std::rc::Rc;
 
-use hyperidle_editor::{Editor, Format, Frame, Hold, Kind, ListKind, Pos};
+use hyperidle_editor::{Clip, Editor, Format, Frame, Hold, Kind, ListKind, Pos};
 
 /// The block that holds `word`, and where it starts there.
 fn find(editor: &Editor, word: &str) -> Pos {
@@ -116,6 +116,33 @@ fn their_changes_come_in_beside_mine() {
         put(&mut editor, mine.0, mine.1);
         editor.take_in(base, theirs);
         assert_eq!(editor.save(), settled(result), "{base:?} {theirs:?}");
+    }
+}
+
+#[test]
+fn a_column_of_mine_and_their_words_both_stay() {
+    let base = "| a | b |\n| --- | --- |\n| c | d |\n";
+    let result = "| a | b | n |\n| --- | --- | --- |\n| c | dy | m |\n";
+    for column_first in [true, false] {
+        let (mut column, mut words) = (Editor::load(base), Editor::load(base));
+        // Cells pasted at the last column make the table wider.
+        let at = find(&column, "b");
+        column.select(at, at);
+        column.paste_clip(Clip {
+            html: Some("<table><tr><th>b</th><th>n</th></tr><tr><td>d</td><td>m</td></tr></table>"),
+            ..Clip::default()
+        });
+        put(&mut words, "d", "y");
+        let (first, second) = if column_first {
+            (&mut column, &mut words)
+        } else {
+            (&mut words, &mut column)
+        };
+        let sent = first.save();
+        second.take_in(base, &sent);
+        let merged = second.save();
+        first.take_in(&sent, &merged);
+        assert_eq!([first.save(), second.save()], [result, result]);
     }
 }
 
@@ -354,6 +381,32 @@ fn place(editor: &Editor, random: &mut Random) -> Pos {
     Pos::new(block, offset)
 }
 
+/// Adds a column to the table the caret is in, as pasting two cells at the end of its header
+/// does. The editor has no way to take a column out.
+fn add_column(editor: &mut Editor, block: usize, word: &str) -> bool {
+    let Some(table) = editor.blocks()[block].table() else {
+        return false;
+    };
+    let blocks = editor.blocks().iter().enumerate();
+    let mut within = blocks.filter(|(_, b)| b.table() == Some(table)).peekable();
+    let row = |b: &hyperidle_editor::Block| {
+        let at = b.path.iter().position(|f| f.id() == table);
+        at.map(|at| b.path[at + 1].id())
+    };
+    let header = within.peek().and_then(|(_, b)| row(b));
+    let Some((last, cell)) = within.take_while(|(_, b)| row(b) == header).last() else {
+        return false;
+    };
+    let text = cell.text().replace('&', "&amp;").replace('<', "&lt;");
+    let html = format!("<table><tr><th>{text}</th><th>{word}</th></tr></table>");
+    editor.select(Pos::new(last, 0), Pos::new(last, 0));
+    editor.paste_clip(Clip {
+        html: Some(&html),
+        ..Clip::default()
+    });
+    true
+}
+
 /// A few things a person does; the words typed are `side` and a number.
 fn edit(editor: &mut Editor, random: &mut Random, side: char, time: &mut f64) -> Vec<String> {
     let mut typed = Vec::new();
@@ -367,7 +420,7 @@ fn edit(editor: &mut Editor, random: &mut Random, side: char, time: &mut f64) ->
             at
         };
         editor.select(at, to);
-        match random.below(12) {
+        match random.below(13) {
             0..=3 => {
                 let word = format!("{side}{n}{side}");
                 editor.type_text(&word);
@@ -394,6 +447,12 @@ fn edit(editor: &mut Editor, random: &mut Random, side: char, time: &mut f64) ->
                 editor.tab(random.below(3) == 0);
             }
             9 => editor.check(random.below(4)),
+            11 => {
+                let word = format!("{side}{n}c{side}");
+                if add_column(editor, at.block, &word) {
+                    typed.push(word);
+                }
+            }
             10 => {
                 let text = random.of(&["- x\n- y", "| p |\n| --- |\n| q |", "plain", "a\n\nb"]);
                 editor.paste(text);
@@ -568,6 +627,95 @@ fn unsayable(editor: &Editor) -> bool {
         })
 }
 
+/// A table cell's table, cell, place in its row and text.
+type Cell = (u32, u32, usize, String);
+
+fn places(editor: &Editor) -> Vec<Cell> {
+    let mut out: Vec<Cell> = Vec::new();
+    let (mut row, mut column) = (0, 0);
+    for block in editor.blocks() {
+        let table = block.path.iter().position(|f| matches!(f, Frame::Table(_)));
+        let Some(at) = table else { continue };
+        let [table, next, cell] = [0, 1, 2].map(|d| block.path[at + d].id());
+        if next != row {
+            (row, column) = (next, 0);
+        } else if out.last().is_some_and(|last| last.1 != cell) {
+            column += 1;
+        }
+        out.push((table, cell, column, block.text()));
+    }
+    out
+}
+
+/// Whether `word`, typed on one side, stands in a column the other side really took out: none
+/// of the cells the base had in it is left there, or its table changed width and no cell holds
+/// this column's name as it was, so that the text does not say it still stands. A column the
+/// typist put in while taking one out reads as that one written over, and goes with it.
+fn column_went(base: &Editor, typist: &Editor, other: &Editor, word: &str) -> bool {
+    let (base, typist, other) = (places(base), places(typist), places(other));
+    let Some(typed) = typist.iter().find(|c| c.3.contains(word)) else {
+        return false;
+    };
+    // A table glued together from two, on either side, is no table of the base: the merge
+    // cannot pair it, and can cut its cells.
+    let glued = |side: &[Cell]| {
+        let mut from: HashMap<u32, u32> = HashMap::new();
+        side.iter().any(|c| {
+            let was = base.iter().find(|b| b.1 == c.1);
+            was.is_some_and(|was| *from.entry(c.0).or_insert(was.0) != was.0)
+        })
+    };
+    if glued(&typist) || glued(&other) {
+        return true;
+    }
+    // A cell the base did not have stands in the column its header says.
+    let header = || typist.iter().find(|c| c.0 == typed.0 && c.2 == typed.2);
+    let was = base
+        .iter()
+        .find(|c| c.1 == typed.1)
+        .or_else(|| header().and_then(|h| base.iter().find(|c| c.1 == h.1)));
+    let table = was.map_or(typed.0, |was| was.0);
+    let of =
+        |cells: &[Cell]| -> Vec<Cell> { cells.iter().filter(|c| c.0 == table).cloned().collect() };
+    let (base, typist) = (of(&base), of(&typist));
+    // The other side's table is the one holding cells of it, whatever it is called now.
+    let holds: HashSet<u32> = other
+        .iter()
+        .filter(|c| base.iter().any(|b| b.1 == c.1))
+        .map(|c| c.0)
+        .collect();
+    // A table none of whose cells is left went with all its columns. The rows I changed in it
+    // stay as lines without their header, where a table before them can cut their cells.
+    if holds.is_empty() {
+        return true;
+    }
+    let other: Vec<Cell> = other.into_iter().filter(|c| holds.contains(&c.0)).collect();
+    let width = |cells: &[Cell]| cells.iter().map(|c| c.2).max();
+    let column = |n: usize| base.iter().filter(move |c| c.2 == n);
+    let left = |side: &[Cell], n: usize| column(n).any(|b| side.iter().any(|c| c.1 == b.1));
+    let narrower = width(&other) < width(&base);
+    let reshaped = width(&other) != width(&base);
+    match was {
+        Some(was) => {
+            let name = column(was.2).next().map_or("", |c| c.3.as_str());
+            let unnamed = |side: &[Cell]| !side.iter().any(|c| c.3 == name);
+            // The same holds for the typist's own table, where it lost a column.
+            !left(&other, was.2)
+                || reshaped && unnamed(&other)
+                || width(&typist) < width(&base) && unnamed(&typist)
+        }
+        // The typist's own loss shows at the name: its cell below may be left, emptied.
+        None => {
+            narrower
+                && base
+                    .iter()
+                    .filter(|c| !typist.iter().any(|t| t.1 == c.1))
+                    .count()
+                    > 0
+        }
+    }
+}
+
 /// False when the words of the round could not be compared.
 fn round(seed: u64) -> Result<bool, String> {
     let mut random = Random(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
@@ -599,38 +747,14 @@ fn round(seed: u64) -> Result<bool, String> {
     // cell, a heading with a break): the words of such a round are not compared.
     let reads_back = |s: &str| !s.contains("[table]") && lines(&settled(s)) == lines(s);
     let mut exact = reads_back(&sent) && reads_back(&mine);
-    // A table merges line by line: a column one side adds or takes out costs the cells the other
-    // wrote in.
-    let widths = |e: &Editor| -> Vec<usize> {
-        let mut rows: Vec<(u32, u32, HashSet<u32>)> = Vec::new();
-        for path in e.blocks().iter().map(|x| &x.path) {
-            let Some(at) = path.iter().position(|f| matches!(f, Frame::Table(_))) else {
-                continue;
-            };
-            let [table, row, cell] = [0, 1, 2].map(|d| path[at + d].id());
-            match rows.iter_mut().find(|r| r.0 == table) {
-                Some(first) if first.1 == row => {
-                    first.2.insert(cell);
-                }
-                Some(_) => {}
-                None => rows.push((table, row, HashSet::from([cell]))),
-            }
-        }
-        rows.iter().map(|r| r.2.len()).collect()
-    };
-    let were = widths(&Editor::load(&base));
-    let reshaped = |e: &Editor| {
-        let are = widths(e);
-        let count = |of: &[usize], w: usize| of.iter().filter(|&&x| x == w).count();
-        were.iter().any(|&w| count(&are, w) < count(&were, w))
-    };
-    let shaped = reshaped(&a) || reshaped(&b);
     let words_b: Vec<String> = typed_b.into_iter().filter(|w| says(&b, w)).collect();
     let words_a: Vec<String> = typed_a.into_iter().filter(|w| says(&a, w)).collect();
     // Of their words, those they only typed into a block I left as it was, where they took no text
     // out. An edit of theirs that takes in more than one block may meet one of mine.
     let base_doc = Editor::load(&base);
-    let kept_all = base_words(&a) == base_words(&base_doc);
+    // Blocks joined into one can read as another line of the base, which I may have changed.
+    let kept_all =
+        base_words(&a) == base_words(&base_doc) && a.blocks().len() >= base_doc.blocks().len();
     let cells = |e: &Editor| -> Vec<String> {
         e.blocks()
             .iter()
@@ -693,6 +817,12 @@ fn round(seed: u64) -> Result<bool, String> {
         })
         .cloned()
         .collect();
+    let before = Editor::load(&base);
+    let gone: Vec<&String> = sure_a
+        .iter()
+        .filter(|w| column_went(&before, &a, &b, w))
+        .chain(words_b.iter().filter(|w| column_went(&before, &b, &a, w)))
+        .collect();
     // What I have in hand when their change arrives: words, a block, a gap, cells or all of it.
     hold(&mut b, &mut random);
     b.take_in(&base, &sent);
@@ -709,13 +839,12 @@ fn round(seed: u64) -> Result<bool, String> {
         if settled(&once) != once {
             return shown(&format!("not stable\nmerged {merged:?}\nthen   {once:?}"));
         }
-        for word in words_b
-            .iter()
-            .chain(&sure_a)
-            .filter(|w| !shaped && !uncoded.contains(*w))
-        {
-            // In an address it is in the text, though not to be seen.
-            if !says(&b, word) && !merged.contains(word.as_str()) {
+        let theirs = sure_a.iter().filter(|w| !gone.contains(w));
+        let ours = words_b.iter().filter(|w| !gone.contains(w));
+        for word in ours.chain(theirs).filter(|w| !uncoded.contains(*w)) {
+            // In an address it is in the text, though not to be seen; in what they made code,
+            // bold stars stand in it.
+            if !says(&b, word) && !merged.replace("**", "").contains(word.as_str()) {
                 return shown(&format!("{word} is lost\nmerged {merged:?}"));
             }
         }
@@ -737,8 +866,10 @@ fn round(seed: u64) -> Result<bool, String> {
 
     // My keys go on working on what I hold. Not on words selected across blocks: taking those
     // out is the editor's own, and can leave an item that starts with a list with no merge at all.
+    // With nothing taken in, a key that breaks is the editor's own too: Delete in an empty
+    // table can leave rows of different lengths.
     let sel = b.selection();
-    if sel.hold != Hold::Text || sel.anchor.block == sel.head.block {
+    if sent != base && (sel.hold != Hold::Text || sel.anchor.block == sel.head.block) {
         match random.below(4) {
             0 => b.type_text("z"),
             1 => b.backspace(),
@@ -757,7 +888,7 @@ fn round(seed: u64) -> Result<bool, String> {
     if sent == base || alone_breaks {
         return Ok(exact);
     }
-    let stay: Vec<&String> = sure_a.iter().filter(|w| !shaped && says(&b, w)).collect();
+    let stay: Vec<&String> = sure_a.iter().filter(|w| says(&b, w)).collect();
     while b.depths().0 > 0 {
         b.undo();
         if let Some(why) = broken(&b) {
