@@ -27,6 +27,12 @@ fn with_id(mut frame: Frame, to: u32) -> Frame {
     frame
 }
 
+/// A text read and written once: that an agent writes `*` where I write `-`, that a line ends
+/// with a space, or that a list spreads out when it is read, is no change of anybody's.
+fn spelled(markdown: &str) -> String {
+    write::write(&read(markdown))
+}
+
 /// Whether two containers are of one sort, lists of the same kind.
 fn alike(a: &Frame, b: &Frame) -> bool {
     match (a, b) {
@@ -118,12 +124,10 @@ struct Taken {
 impl Editor {
     /// Puts into the text what others changed from `base`, the Markdown this editor last had in
     /// common with them, to `theirs`, and keeps everything of mine. Returns whether anything
-    /// changed.
+    /// changed. What this alone changes is not to be sent: one text can have two spellings, and
+    /// two editors would answer each other's for ever.
     pub fn take_in(&mut self, base: &str, theirs: &str) -> bool {
         let mine = self.save();
-        // All read and written once: that an agent writes `*` where I write `-`, or that a list
-        // spreads out when it is read, is no change of mine.
-        let spelled = |text: &str| write::write(&read(text));
         let (from, here) = (spelled(base), spelled(&mine));
         let merged = if here == from {
             theirs.to_owned()
@@ -357,6 +361,18 @@ fn moved(offset: usize, was: &Block, is: &Block) -> usize {
     } else if offset >= was.len() - end {
         is.len() - was.len().saturating_sub(offset)
     } else {
+        // A code block can change on both sides of an untouched line.
+        if was.contains('\n') {
+            let [a, b] = [&was, &is].map(|s| s.split('\n').collect::<Vec<_>>());
+            let line = was.as_bytes()[..offset]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count();
+            if let Some((_, j)) = same(&a, &b).into_iter().find(|&(i, _)| i == line) {
+                let before = |lines: &[&str]| lines.iter().map(|s| s.len() + 1).sum::<usize>();
+                return offset - before(&a[..line]) + before(&b[..j]);
+            }
+        }
         offset.min(is.len() - end)
     };
     to = to.min(is.len());
@@ -388,10 +404,15 @@ fn rebase(
                 .map(|j| j + 1)
                 .or_else(|| map.get(start).copied().flatten())
         };
+        // Typing in one surviving cell cannot restore a row or change the table shape.
+        let text_only = len == 1
+            && back == 1
+            && old[start].path == step.old_blocks[0].path
+            && old[start].kind == step.old_blocks[0].kind;
         let mut touched = step.old_blocks.iter().chain(&old[start..start + len]);
-        let Some(to) =
-            to.filter(|_| !touched.any(|b| b.table().is_some_and(|t| changed.contains(&t))))
-        else {
+        let Some(to) = to.filter(|_| {
+            text_only || !touched.any(|b| b.table().is_some_and(|t| changed.contains(&t)))
+        }) else {
             stack.drain(..=i);
             return;
         };

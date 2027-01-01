@@ -173,6 +173,13 @@ fn the_caret_stays_on_its_letters() {
         editor.take_in("hello world", theirs);
         assert_eq!(before_caret(&editor), before, "{theirs:?}");
     }
+    // Two colleagues typed above and below my line of code.
+    let base = "```\nfirst\nmiddle\nlast\n```";
+    let mut editor = Editor::load(base);
+    put(&mut editor, "middle", "β");
+    editor.take_in(base, "```\nfirstα\nmiddle\nlast😀\n```");
+    editor.type_text("!");
+    assert_eq!(editor.save(), "```\nfirstα\nmiddleβ!\nlast😀\n```");
     // Their whole block goes: the caret stays beside where it was.
     let mut editor = Editor::load("a\n\nbb\n\nc");
     editor.select(Pos::new(1, 0), Pos::new(1, 2));
@@ -201,6 +208,19 @@ fn undo_and_redo_leave_their_changes() {
     editor.redo();
     editor.redo();
     assert_eq!(editor.save(), "zero\n\none first\n\ntwo second");
+}
+
+#[test]
+fn typing_in_another_cell_keeps_my_undo() {
+    let base = "| a | b |\n| --- | --- |\n| c | d |\n";
+    let theirs = base.replace(" d ", " dy ");
+    let mut editor = Editor::load(base);
+    put(&mut editor, "a", "x");
+    editor.take_in(base, &theirs);
+    editor.undo();
+    assert_eq!(editor.save(), theirs);
+    editor.redo();
+    assert_eq!(editor.save(), theirs.replace(" a ", " ax "));
 }
 
 #[test]
@@ -694,7 +714,8 @@ fn round(seed: u64) -> Result<bool, String> {
             .chain(&sure_a)
             .filter(|w| !shaped && !uncoded.contains(*w))
         {
-            if !says(&b, word) {
+            // In an address it is in the text, though not to be seen.
+            if !says(&b, word) && !merged.contains(word.as_str()) {
                 return shown(&format!("{word} is lost\nmerged {merged:?}"));
             }
         }

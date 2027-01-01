@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 /// Past this many differences the stretch between the first and last one counts as replaced.
-const FAR: usize = 4000;
+const FAR: usize = 1000;
 /// Past this many pairs nothing in a replaced stretch is paired.
 const PAIRS: usize = 250_000;
 
@@ -12,14 +12,15 @@ const PAIRS: usize = 250_000;
 /// counts once. A line both changed is mine; one that was deleted by one and changed by the
 /// other stays, changed. What both put in at one place stays, theirs first.
 pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
-    // With nothing before, two writers' first words are two paragraphs, not one of two lines.
-    if base.is_empty() && mine != theirs && !mine.is_empty() && !theirs.is_empty() {
-        return format!("{theirs}\n\n{mine}");
+    let [mut base, mine, theirs] = [base, mine, theirs].map(|s| s.split('\n').collect::<Vec<_>>());
+    if base == [""] && mine != [""] && theirs != [""] {
+        base.clear();
     }
-    let [base, mine, theirs] = [base, mine, theirs].map(|s| s.split('\n').collect::<Vec<_>>());
     let (m, t) = (changes(&base, &mine), changes(&base, &theirs));
     let moved = moved_into_lost(&base, [&mine, &theirs], [&m, &t]);
     let mut out: Vec<Cow<str>> = Vec::new();
+    // The line before was kept though its side deleted it.
+    let mut saved = false;
     for i in 0..=base.len() {
         // A line kept though its side deleted it keeps what parted it from the one before.
         let parted = i > 0 && base[i - 1].trim().is_empty();
@@ -31,36 +32,53 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
         };
         let ours: Vec<&str> = m.put[i].iter().map(|&j| mine[j]).collect();
         let others: Vec<&str> = t.put[i].iter().map(|&j| theirs[j]).collect();
-        let start = ours
-            .iter()
-            .zip(&others)
-            .take_while(|(a, b)| key(a) == key(b))
-            .count();
-        // A blank line alone is not the same change: it parts what each side put in.
-        let once = ours == others || ours[..start].iter().any(|l| !l.is_empty());
-        out.extend(others.into_iter().map(Cow::from));
-        out.extend(
-            ours[if once { start } else { 0 }..]
-                .iter()
-                .map(|&l| l.into()),
-        );
+        // What both put in alike, at the start or the end, counts once, but not the blank lines
+        // that part the rest of theirs from the rest of mine.
+        let alike = |(a, b): &(&&str, &&str)| key(a) == key(b);
+        let blank = |l: &&&str| l.trim().is_empty();
+        let mut start = ours.iter().zip(&others).take_while(alike).count();
+        let (a, b) = (&ours[start..], &others[start..]);
+        let mut end = a.iter().rev().zip(b.iter().rev()).take_while(alike).count();
+        if end < a.len().min(b.len()) {
+            end -= a[a.len() - end..].iter().take_while(blank).count();
+            start -= ours[..start].iter().rev().take_while(blank).count();
+        }
+        out.extend(others[..others.len() - end].iter().map(|&l| l.into()));
+        // Two writers' first words are two paragraphs.
+        if base.is_empty() && start == 0 && end == 0 {
+            out.push("".into());
+        }
+        out.extend(ours[start..].iter().map(|&l| l.into()));
         let Some(&was) = base.get(i) else {
             break;
         };
-        match (m.to[i].map(|j| mine[j]), t.to[i].map(|j| theirs[j])) {
-            (Some(mine), Some(theirs)) => out.push(if mine == was {
-                theirs.into()
-            } else if key(theirs) == key(was) {
-                mine.into()
-            } else if key(mine) == key(was) {
-                theirs.into()
-            } else {
-                cells(was, mine, theirs).map_or(mine.into(), Cow::from)
-            }),
-            (Some(kept), None) if moved[i] || stays(kept, was, &m, i) => keep(&mut out, kept),
-            (None, Some(kept)) if stays(kept, was, &t, i) => keep(&mut out, kept),
-            _ => {}
-        }
+        saved = match (m.to[i].map(|j| mine[j]), t.to[i].map(|j| theirs[j])) {
+            (Some(mine), Some(theirs)) => {
+                out.push(if mine == was {
+                    theirs.into()
+                } else if key(theirs) == key(was) {
+                    mine.into()
+                } else if key(mine) == key(was) {
+                    theirs.into()
+                } else {
+                    cells(was, mine, theirs).map_or(mine.into(), Cow::from)
+                });
+                false
+            }
+            (Some(kept), None) | (None, Some(kept)) => {
+                let (side, moved) = match m.to[i] {
+                    Some(_) => (&m, moved[i]),
+                    None => (&t, false),
+                };
+                let blank = kept.trim().is_empty();
+                let stays = moved || saved && blank || stays(kept, was, side, i);
+                if stays {
+                    keep(&mut out, kept);
+                }
+                stays && !blank
+            }
+            (None, None) => false,
+        };
     }
     out.join("\n")
 }
@@ -102,15 +120,17 @@ fn moved_into_lost(base: &[&str], sides: [&[&str]; 2], [m, t]: [&Changes; 2]) ->
 }
 
 /// A line without the number of an ordered list item, as one new item renumbers all after it,
-/// and without spaces at its end, which reading drops.
-fn key(line: &str) -> (&str, &str) {
-    let line = line.trim_end();
+/// and without the spaces around it: a tenth item moves all others in by one. Lines of code that
+/// differ only in such a number count as one line too.
+fn key(line: &str) -> (Option<usize>, &str) {
+    let line = line.trim();
     let item = line.trim_start_matches([' ', '>']);
     let rest = item.trim_start_matches(|c: char| c.is_ascii_digit());
     if rest.len() < item.len() && (rest.starts_with(". ") || rest.starts_with(") ")) {
-        (&line[..line.len() - item.len()], rest)
+        let quotes = line[..line.len() - item.len()].matches('>').count();
+        (Some(quotes), rest)
     } else {
-        ("", line)
+        (None, line)
     }
 }
 
@@ -222,16 +242,19 @@ fn words(line: &str) -> &str {
 
 /// How likely `b` is a changed form of `a`, 0 for not at all.
 fn likeness(a: &str, b: &str) -> usize {
+    // Blank lines only decide between what is as likely without them.
+    const WORDS: usize = 16;
     if a == b {
-        return a.len() * 3 + 2;
+        return (a.len() * 3 * WORDS).max(1);
     }
+    let marked = usize::from(a.chars().next() == b.chars().next());
     let [a, b] = [a, b].map(words);
     let (start, end) = ends(a, b);
     // The same start counts double: a joined or split line goes on as its first part.
     let shared = start * 2 + end;
     let close = a == b || shared > 0 && shared * 2 >= a.len().min(b.len());
     if close && !a.is_empty() {
-        shared + 1
+        (shared + marked + 1) * WORDS
     } else {
         0
     }
@@ -392,7 +415,16 @@ mod tests {
             // Both put lines in at one place.
             ("a/b", "a/m/b", "a/t/b", "a/t/m/b"),
             ("a", "a/x/y", "a/x/z", "a/x/z/y"),
+            ("a//b", "a//x//b", "a//y//b", "a//y//x//b"),
+            ("a//b", "a//x//c//b", "a//y//c//b", "a//y//x//c//b"),
+            ("a", "a/b/c", "a/d/c", "a/d/b/c"),
+            ("a", "a//x//y", "a//x//z", "a//x//z//y"),
             ("", "x", "y", "y//x"),
+            ("a", "a//x", "a//y//x", "a//y//x"),
+            ("", "題//甲", "題//乙", "題//乙//甲"),
+            ("", "甲//😀", "乙//😀", "乙//甲//😀"),
+            ("a", "a/> 1. cat", "a/1. cat", "a/1. cat/> 1. cat"),
+            ("a", "a/. cat", "a/1. cat", "a/1. cat/. cat"),
             ("ant", "ant ", "ant more", "ant more"),
             ("a", "a//x", "a//y", "a//y//x"),
             // Their new line before the one they changed does not cost it.
@@ -403,6 +435,20 @@ mod tests {
             ("- ant/- bee", "- ant1/- bee", "- antbee", "- ant1/- bee"),
             ("ant//bee/c", "ant//bee1/c", "antbee/c", "antbee//bee1/c"),
             ("ant//bee/c", "ant1//bee/c", "ant2/c", "ant1/c"),
+            // Their item is the changed form of the last one, not of the one that looks a bit alike.
+            (
+                "k2k//k3k bold//k4k bold",
+                "k2k//k3k boldb//k4k bold",
+                "k2kk3k bold//ak4k bold//a4a",
+                "k2k//k3k boldb//ak4k bold//a4a",
+            ),
+            // Two are as like it: the one with the same marker.
+            (
+                "# k3k the same//- k4k the same",
+                "# k3k//the same//- k4k the same",
+                "- ak4k tthe same",
+                "# k3k//the same//- ak4k tthe same",
+            ),
             // Two lines rewritten into one place, neither like the old one: both stay.
             ("a/old/c", "a/xx/c", "a/yy/c", "a/yy/xx/c"),
             // A new item renumbers the others, which is no change of theirs.
@@ -413,6 +459,13 @@ mod tests {
                 "1. a/2. new/2. bee1",
             ),
             ("1. a/2. b", "1. a/2. bx", "3. a/4. b", "3. a/2. bx"),
+            (
+                "9. a/10. bee",
+                "9. a/10. bee1",
+                " 9. a1/10. bee",
+                " 9. a1/10. bee1",
+            ),
+            (" 9. ant/10. b", "9. ant", " 9. ant1/10. b", " 9. ant1"),
             // One row, two cells.
             ("| c | d |", "| cx | d |", "| c | dy |", "| cx | dy |"),
             (
