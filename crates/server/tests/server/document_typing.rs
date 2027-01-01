@@ -434,6 +434,67 @@ async fn other_may_follow(ws: &mut Ws) -> String {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
+fn a_cursor_reaches_who_follows_the_typing_and_sees_the_document() {
+    support::migrated(cursors);
+}
+
+async fn cursors(url: &str, schema: &str) {
+    let s = server(url, schema).await;
+    let second = serve(connect(url, schema).await, url, schema).await;
+    s.edit(json!({"id":"doc","title":"Notes","body":"one"}))
+        .await;
+    let mut near = ws_connect(s.addr, "other-secret", &["typing:doc"]).await;
+    let mut far = ws_connect(second.addr, "other-secret", &["typing:doc"]).await;
+    // Reads the document, and does not follow its typing.
+    let mut reader = ws_connect(s.addr, "other-secret", &["document:doc"]).await;
+    let mut mine = ws_connect(s.addr, "secret", &[]).await;
+    let say = async |ws: &mut Ws, frame: Value| {
+        let text = frame.to_string();
+        ws.send(hyperidle_http::websocket::Message::Text(text))
+            .await
+            .unwrap();
+    };
+    let cursor = |at: u64| json!({"type":"cursor","document":"doc","version":1,"at":at});
+
+    // Not followed yet, and half a place: both dropped without a word. Whom it says it is from
+    // counts for nothing.
+    say(&mut mine, cursor(1)).await;
+    say(&mut mine, json!({"type":"subscribe","topic":"typing:doc"})).await;
+    assert_eq!(next_ws(&mut mine).await["type"], "subscribed");
+    say(&mut mine, json!({"type":"cursor","document":"doc","at":2})).await;
+    say(
+        &mut mine,
+        json!({"type":"cursor","document":"doc","at":null}),
+    )
+    .await;
+    let mut claimed = cursor(3);
+    claimed["user"] = "other".into();
+    say(&mut mine, claimed).await;
+    say(&mut mine, json!({"type":"cursor","document":"doc"})).await;
+    let placed = json!({"type":"cursor","document":"doc","user":"me","version":1,"at":3});
+    let gone = json!({"type":"cursor","document":"doc","user":"me"});
+    for ws in [&mut near, &mut far, &mut mine] {
+        assert_eq!(next_ws(ws).await, placed);
+        assert_eq!(next_ws(ws).await, gone);
+    }
+    expect_no_ws(&mut reader).await;
+
+    // Out of the other's sight: they still follow, and hear nothing of it.
+    s.edit(json!({"id":"doc","scopeKind":"user","scopeId":"me"}))
+        .await;
+    // A subscription can outlive permission to read.
+    say(&mut near, cursor(1)).await;
+    say(&mut near, json!({"type":"subscribe","topic":"tasks"})).await;
+    assert_eq!(next_ws(&mut near).await["type"], "subscribed");
+    say(&mut mine, cursor(2)).await;
+    // My own comes back: the announcement has been delivered.
+    assert_eq!(next_ws(&mut mine).await["at"], 2);
+    expect_no_ws(&mut near).await;
+    expect_no_ws(&mut far).await;
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
 fn a_failed_burst_waits_without_holding_up_the_next() {
     support::migrated(async |url, schema| {
         let s = server(url, schema).await;

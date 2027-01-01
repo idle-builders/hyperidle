@@ -201,6 +201,18 @@ fn invalid_frames_are_ignored_and_the_next_update_is_told() {
         peer.send(Message::Text(frame.into())).unwrap();
     }
     assert_eq!(told(&mut socket, now), [Event::Changed("tasks".into())]);
+    for (frame, at) in [
+        (r#""version":2,"at":7"#, Some((2, 7))),
+        (r#""version":null"#, None),
+    ] {
+        let frame = format!(r#"{{"type":"cursor","document":"d","user":"ben",{frame}}}"#);
+        peer.send(Message::Text(frame)).unwrap();
+        let (document, user) = ("d".into(), "ben".into());
+        assert_eq!(
+            told(&mut socket, now),
+            [Event::Cursor { document, user, at }]
+        );
+    }
     peer.send(Message::Text(
         r#"{"type":"signal","from":"ben","huddleId":"h","data":{"a":1}}"#.into(),
     ))

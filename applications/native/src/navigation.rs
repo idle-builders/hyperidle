@@ -214,6 +214,7 @@ impl Navigation {
             #[cfg(target_os = "macos")]
             finder: self.finder.take(),
             places: std::mem::take(&mut self.places),
+            knowledge: self.knowledge.cleared(),
             ..Self::default()
         };
     }

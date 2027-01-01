@@ -366,6 +366,16 @@ impl Segments {
         }
     }
 
+    /// The byte of the Markdown at or next to a place.
+    pub(crate) fn byte_at(&self, at: Pos) -> Option<usize> {
+        self.md(at, false).or_else(|| self.md(at, true))
+    }
+
+    /// The place at or next to a byte of the Markdown.
+    pub(crate) fn place_at(&self, md: usize) -> Option<Pos> {
+        self.across(md, false).or_else(|| self.across(md, true))
+    }
+
     /// Two places in the document as a stretch of the Markdown (doc-page.ts `toMd`).
     pub(crate) fn text(&self, from: Pos, to: Pos) -> Option<Range<usize>> {
         let (start, end) = (self.md(from, true)?, self.md(to, false)?);

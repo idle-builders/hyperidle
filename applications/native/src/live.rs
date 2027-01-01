@@ -41,6 +41,13 @@ pub enum Event {
     },
     /// An open connection dropped.
     Dropped,
+    /// Where someone has their cursor in a document, or that they have none: its version and
+    /// the byte of its body.
+    Cursor {
+        document: String,
+        user: String,
+        at: Option<(u64, usize)>,
+    },
 }
 
 /// Whose workspace to listen to.
@@ -91,6 +98,22 @@ impl Live {
             huddle: None,
             epoch: 0,
         }
+    }
+
+    /// A connection that is the test itself: what it is told, and what it hears.
+    #[cfg(test)]
+    pub(crate) fn stand_in() -> (Self, UnboundedReceiver<Order>, Sender<(u64, Event)>) {
+        let (orders, told) = unbounded_channel();
+        let (hears, events) = mpsc::channel();
+        let live = Self {
+            orders,
+            events,
+            who: None,
+            topics: BTreeSet::new(),
+            huddle: None,
+            epoch: 0,
+        };
+        (live, told, hears)
     }
 
     /// States which huddle this window is in, after [`Self::show`]: a change of person leaves
@@ -268,7 +291,8 @@ impl Socket {
                 self.close();
             }
             Order::Send(frame) => {
-                if self.ws.is_some() && !self.send(Message::Text(frame)) {
+                // What is shown is subscribed first: a cursor counts only from a follower.
+                if self.ws.is_some() && !(self.sync_topics() && self.send(Message::Text(frame))) {
                     self.drop_socket(Instant::now(), emit);
                 }
             }
@@ -494,6 +518,15 @@ fn event(mut frame: Value) -> Option<Event> {
             from: field(&frame, "from")?,
             huddle: field(&frame, "huddleId")?,
             data: frame.get_mut("data").map(Value::take).unwrap_or_default(),
+        }),
+        "cursor" => Some(Event::Cursor {
+            document: field(&frame, "document")?,
+            user: field(&frame, "user")?,
+            at: frame
+                .get("version")
+                .and_then(Value::as_u64)
+                .zip(frame.get("at").and_then(Value::as_u64))
+                .map(|(version, at)| (version, usize::try_from(at).unwrap_or(usize::MAX))),
         }),
         _ => None,
     }

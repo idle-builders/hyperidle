@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 /// Each copy of the server listens here, on the channel named after its schema.
 pub const CHANNEL: &str = "SELECT 'hyperidle_' || quote_ident(current_schema())::regnamespace::oid";
-const ANNOUNCE: &str =
+pub const ANNOUNCE: &str =
     "SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid, payload)
  FROM unnest($1::text[]) payload";
 /// The payload that says some key has ended. Any other is a topic, a conversation and a number.

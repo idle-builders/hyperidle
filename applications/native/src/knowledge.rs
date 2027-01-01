@@ -1,6 +1,8 @@
 //! THINK (Think.tsx): a document's page. Its header says what it is and how it stands, its text is
 //! read formatted, and an app runs where the text would be.
 
+#[path = "cursors.rs"]
+mod cursors;
 #[path = "margin.rs"]
 mod margin;
 #[path = "typing.rs"]
@@ -289,6 +291,8 @@ struct Open {
     frame: Option<crate::pane::Frame>,
     /// The comments beside the text.
     margin: margin::Margin,
+    /// Where others have their cursor in it.
+    cursors: cursors::Cursors,
 }
 
 impl Open {
@@ -332,6 +336,7 @@ impl Open {
             discipline: None,
             #[cfg(target_os = "macos")]
             frame: None,
+            cursors: Default::default(),
             id,
         }
     }
@@ -376,9 +381,23 @@ pub struct Panel {
     pub(crate) selected: Option<String>,
     pub(crate) opened: Option<DocumentView>,
     open: Option<Open>,
+    /// What the others were last told of my cursor, kept past the page so that they hear when it
+    /// is gone.
+    told: Option<cursors::Told>,
+    /// The window is not the focused one.
+    pub(crate) away: bool,
 }
 
 impl Panel {
+    /// The panel with no page, once the screens are left.
+    pub(crate) fn cleared(&mut self) -> Self {
+        Self {
+            told: self.told.take(),
+            away: self.away,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn people(&self) -> Vec<crate::composer::mention::Mentionable> {
         let Some(open) = &self.open else {
             return Vec::new();

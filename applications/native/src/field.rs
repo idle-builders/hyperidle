@@ -162,6 +162,15 @@ impl Field {
         self.goal = None;
     }
 
+    /// The text has the keyboard.
+    pub(crate) fn focused(&self) -> bool {
+        self.focused
+    }
+
+    pub(crate) fn caret(&self) -> Pos {
+        self.editor.selection().head
+    }
+
     /// An input method composes or the pointer holds something: the text is not changed under it.
     pub(crate) fn held_up(&self) -> bool {
         !self.preedit.is_empty() || self.drag.is_some() || self.moving.is_some()
@@ -731,7 +740,10 @@ pub(crate) fn tick<S: Writes>(state: &mut S, tx: &mut Tx) -> bool {
         drag_on(tx, target, at);
         tx.wake_after(DRAG_TICK);
     }
-    tx.wake_after(field.blink_time());
+    // To the blink's next turn: every poll asks, and all of them then fall on one wake.
+    let blink = field.blink_time().as_secs_f64();
+    let left = blink - (now() - field.blink) % blink;
+    tx.wake_after(Duration::from_secs_f64(left));
     true
 }
 
