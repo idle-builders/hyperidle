@@ -69,9 +69,10 @@ async function lock() {
 		if (lock.error) throw lock.error;
 		return lock.status === 0;
 	});
-	await stopOrphanPostgres(TEMP);
-	for (const entry of fs.readdirSync(TEMP)) {
-		if (entry !== "pid") fs.rmSync(path.join(TEMP, entry), { recursive: true, force: true });
+	if (fs.readdirSync(TEMP).some((entry) => entry !== "pid")) {
+		// After SIGKILL, watched.sh polls once a second and gives children two seconds to exit.
+		await new Promise((done) => setTimeout(done, 3000));
+		await clearProfiles();
 	}
 }
 
@@ -93,6 +94,11 @@ const stop = (child) =>
 // Seen once on a busy Mac: something still wrote into the folder while it was removed.
 const remove = (folder) => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
 
+async function clearProfiles() {
+	await stopOrphanPostgres(TEMP);
+	for (const entry of fs.readdirSync(TEMP)) if (entry !== "pid") remove(path.join(TEMP, entry));
+}
+
 /** Ends a group of screens. Its database is thousands of files, and a full run has over a hundred. */
 async function finish(child, dir) {
 	await stop(child);
@@ -110,8 +116,7 @@ function clean() {
 		const closing = Promise.allSettled(closers.map(async (close) => close()));
 		await Promise.all(children.map(stop));
 		await Promise.race([closing, new Promise((done) => setTimeout(done, 5000).unref())]);
-		await stopOrphanPostgres(TEMP);
-		for (const entry of fs.readdirSync(TEMP)) if (entry !== "pid") remove(path.join(TEMP, entry));
+		await clearProfiles();
 		// The pid file goes last: from then on the folder can be a waiting run's.
 		fs.rmSync(path.join(TEMP, "pid"), { force: true });
 		try {

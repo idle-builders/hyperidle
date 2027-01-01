@@ -7,12 +7,12 @@ import { setTimeout as wait } from "node:timers/promises";
 export async function stopOrphanPostgres(folder, ours = () => true) {
 	for (const entry of fs.readdirSync(folder)) {
 		if (!ours()) return;
-		await stopPostgres(path.join(folder, entry));
+		await stopPostgres(path.join(folder, entry), ours);
 	}
 }
 
 // PostgreSQL has its own process group. A stale postmaster.pid alone cannot identify it.
-export async function stopPostgres(profile) {
+export async function stopPostgres(profile, ours = () => true) {
 	const data = path.join(profile, "postgres");
 	const file = path.join(data, "postmaster.pid");
 	if (!fs.lstatSync(profile, { throwIfNoEntry: false })?.isDirectory() ||
@@ -31,7 +31,8 @@ export async function stopPostgres(profile) {
 		// segment behind, and macOS has only 32.
 		for (const [signal, waits] of [["SIGINT", 300], ["SIGQUIT", 100], ["SIGKILL", 0]]) {
 			if (!fs.existsSync(file)) break;
-			if (!owns()) return;
+			// The next run may have replaced postmaster.pid since we chose this profile.
+			if (!owns() || !ours()) return;
 			process.kill(pid, signal);
 			for (let i = 0; i < waits && fs.existsSync(file); i++) await wait(100);
 		}
