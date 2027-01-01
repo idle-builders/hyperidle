@@ -74,9 +74,13 @@ Clients may parent to `document`, `task`, or `thread`. `agent` and `workflow` pa
 
 A singular-slot unique index (`doc_parent_slot_uq`) allows one document per non-ordinary slot under each parent.
 
+## Typing
+
+`type_document` `{id, version, title?, body?}` writes a Markdown document while somebody types in it: same rules as `edit_document`, and a write on an older version is refused as `stale` with the present title and text. Only the topic `typing:<id>` is told. History, notices, workflows and readers hear of one change per burst, by whoever typed last: 1.2 s after the last key, at the latest 10 s after the first, and always before any other write to the document. The open burst is the row in `document_typing` (`crates/server/src/document_typing.rs`).
+
 ## History
 
-Every write appends a `changes` row. The `changes` table is the document's history — no separate history table.
+Every write appends a `changes` row, a burst of typing one for all of it. The `changes` table is the document's history — no separate history table.
 
 ## Live push
 

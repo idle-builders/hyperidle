@@ -122,7 +122,8 @@ pub async fn topic(db: &hyperidle_pg::Client, actor: &str, topic: &str) -> Resul
             Some(("thread", id)) => Ok(visible_threads(db, actor, &[id.to_owned()], true)
                 .await?
                 .contains(id)),
-            Some(("document", id)) => {
+            // Who types in a document is who may read it.
+            Some(("document" | "typing", id)) => {
                 let sql = "SELECT parent_kind,scope_kind,scope_id,slot,CASE WHEN scope_id=$2 OR EXISTS(SELECT 1 FROM users WHERE id=d.scope_id AND owner_user_id=$2) THEN scope_id END FROM documents d WHERE d.id=$1";
                 let Some(r) = db.query_opt(sql, &[&id, &actor]).await? else {
                     return Ok(false);

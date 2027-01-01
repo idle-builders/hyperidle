@@ -15,6 +15,7 @@ mod document_input;
 mod document_rows;
 mod document_rules;
 mod document_tree;
+mod document_typing;
 mod documents;
 mod effects;
 mod event_rules;
@@ -546,6 +547,9 @@ impl App {
             }
             ("POST", "/actions/edit_document") => {
                 actions::edit_document(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/type_document") => {
+                actions::type_document(ws, who, sent(request).await).await
             }
             ("POST", "/actions/search_documents") => {
                 actions::search_documents(ws, who, sent(request).await).await
