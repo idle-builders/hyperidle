@@ -119,6 +119,20 @@ mod tests {
     }
 }
 
+pub fn typing(input: Value) -> Result<Value, Vec<Value>> {
+    const TYPING: Rule = Object(
+        &[
+            Field("id", Nonempty, true),
+            Field("version", Positive, true),
+            Field("title", Nonempty, false),
+            Field("body", String, false),
+        ],
+        true,
+    );
+    check(TYPING, &input)?;
+    Ok(input)
+}
+
 pub fn edit(mut input: Value) -> Result<Value, Vec<Value>> {
     const EDIT: Rule = Object(
         &[

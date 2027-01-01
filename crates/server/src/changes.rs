@@ -301,6 +301,17 @@ pub struct Event {
     pub notices: Vec<String>,
 }
 impl Event {
+    /// A document's text moved under who types in it. Nobody else hears of it yet.
+    pub fn typing(document: &str) -> Self {
+        Self {
+            topics: vec![format!("typing:{document}")],
+            queued: false,
+            change: String::new(),
+            object: "typing",
+            id: document.to_owned(),
+            notices: vec![],
+        }
+    }
     /// An agent that came or changed with something else. The runner that will hold it listens
     /// for people, not yet for this one.
     pub fn agent(id: &str) -> Self {

@@ -803,6 +803,23 @@ pub(super) async fn edit_document(
     Ok(json!({"ok":true,"data":data}))
 }
 
+pub(super) async fn type_document(
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let key = receipts::key(headers)?;
+    let input = action_input(headers, body, &actor, |v| {
+        crate::document_input::typing(v).map_err(validation)
+    })?;
+    let receipt = Receipt::new(key, "type_document", &input);
+    let data = write(ws, &actor, receipt, async |tx| {
+        Ok(crate::document_typing::write(tx, &actor, &input, &now()).await?)
+    })
+    .await?;
+    Ok(json!({"ok":true,"data":data}))
+}
+
 pub(super) async fn open_thread(
     ws: &Workspace,
     Person {

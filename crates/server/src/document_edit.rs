@@ -13,7 +13,8 @@ fn stale() -> Error {
     )
 }
 
-async fn lookup(
+/// The document as stored and whether `actor` sees it, its row locked until the transaction ends.
+pub(crate) async fn lookup(
     tx: &Transaction<'_>,
     actor: &str,
     id: &str,
@@ -141,6 +142,10 @@ pub async fn save(
             .await?
             .try_get(0)?,
     };
+    // What was typed is told before anything else changes, so that history stays in order.
+    let mut events = crate::document_typing::settle(tx, &id, now, false)
+        .await?
+        .unwrap_or_default();
     let old = match lookup(tx, actor, &id).await? {
         Some((_, false)) => {
             return Err(problem(
@@ -278,9 +283,12 @@ pub async fn save(
         .ok_or_else(stale)?;
     let doc = serde_json::from_str(row.try_get(0)?)
         .map_err(|e| crate::changes::unavailable(format!("saved document projection JSON: {e}")))?;
-    let mut events = vec![audit(tx, actor, now, (!create).then_some(&old), patch).await?];
+    events.push(audit(tx, actor, now, (!create).then_some(&old), patch).await?);
     if !create && (old["scopeKind"] != scope || old["scopeId"].as_str() != owner) {
         for child in tree::narrow(tx, &id, scope, owner, now).await? {
+            let typed = child["id"].as_str().unwrap_or_default();
+            let typed = crate::document_typing::settle(tx, typed, now, false).await?;
+            events.extend(typed.unwrap_or_default());
             let after = json!({"id":child["id"],"scopeKind":scope,"scopeId":owner});
             events.push(
                 record_change("document", tx, actor, now, "changed", Some(child), after).await?,
@@ -288,7 +296,18 @@ pub async fn save(
         }
     }
     if create || old["body"] != body {
-        tx.execute("UPDATE plugin_contributions SET detached_at=$2, detached_by=$3 WHERE kind='document' AND entity_id=$1",&[&id,&now,&actor]).await?;
+        detach(tx, actor, &id, now).await?;
     }
     Ok((doc, events))
+}
+
+/// A text that somebody wrote is theirs: no plugin writes over it.
+pub(crate) async fn detach(
+    tx: &Transaction<'_>,
+    actor: &str,
+    id: &str,
+    now: &str,
+) -> Result<(), Error> {
+    tx.execute("UPDATE plugin_contributions SET detached_at=$2, detached_by=$3 WHERE kind='document' AND entity_id=$1",&[&id,&now,&actor]).await?;
+    Ok(())
 }
