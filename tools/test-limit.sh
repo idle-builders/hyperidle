@@ -25,7 +25,18 @@ exec perl -e '
     if (!$test) {
         setpgrp or die "setpgrp: $!";
         $ENV{TMPDIR} = $folder;
-        exec {$ARGV[0]} @ARGV or die "$ARGV[0]: $!";
+        my $own = $binary;
+        # A rebuild makes macOS distrust a running test and prompt for Keychain access.
+        # Keep a link for the test PID, which can outlive this wrapper.
+        if ($^O eq "darwin") {
+            $own = "$binary.$$";
+            for my $old (glob "\Q$binary\E.*") {
+                next unless $old =~ /\A\Q$binary\E\.([1-9][0-9]*)\z/;
+                unlink $old if $old eq $own || (!kill(0, $1) && $!{ESRCH});
+            }
+            link $binary, $own or die "$own: $!";
+        }
+        exec {$own} @ARGV or die "$own: $!";
     }
     # Give the group time to shut down its services even after Ctrl-C.
     for my $signal (qw(INT TERM HUP)) {
@@ -43,6 +54,7 @@ exec perl -e '
     my $status = $?;
     alarm 0;
     kill "TERM", -$test;
+    unlink "$binary.$test" if $^O eq "darwin";
     die "test directory replaced" unless (lstat $folder)[1] == $inode;
     # The Mac launcher detaches its host. Let the holder of this profile lock
     # close its own services before looking for a stranded database.

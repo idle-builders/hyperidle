@@ -14,6 +14,7 @@ Seen while agents rebuilt this app, several at once. A check or a tool comes bef
 | Agents wait for each other's builds, or run each other's programs | `tools/worktree.sh`: a target folder each, libraries cloned where another worktree has the same `Cargo.lock`, own crates always compiled |
 | The disk fills up | Idle build folders over 20 GB are cleared when a worktree is made; `check.sh` refuses to start under 8 GB |
 | Programs, databases and folders left behind | `tools/test-limit.sh` ends a test program's processes, hosts and databases and removes its folder |
+| macOS asks for the Keychain: a test program was rebuilt while an older run of it used a throwaway TLS key | `tools/test-limit.sh` starts each run from a hard link of its own |
 | A test that hangs for hours | 900 seconds for a test program, a limit for every step of a check |
 | Dozens of browsers | One browser at a time, from `tools/parity/programs.mjs` |
 | Raw colours and text styles instead of tokens | `applications/native/tests/design_values.rs`; plain widths and heights are allowed |
