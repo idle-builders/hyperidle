@@ -593,7 +593,9 @@ impl Delegate {
 }
 
 define_class!(
-    /// WebKit keeps every mouse button to itself; Back and Forward belong to the app around it.
+    /// WebKit keeps every mouse button to itself; those past the middle one (Back, Forward and
+    /// more) belong to the app around it. It would hand the page the ones past Forward as a button
+    /// that no link rule knows, and follow the link under the mouse.
     /// A deaf one lets the mouse and keys pass it by.
     // SAFETY: WKWebView may be subclassed for event handling; the ivar is plain data and no Drop.
     #[unsafe(super(WKWebView))]
@@ -648,10 +650,10 @@ define_class!(
 );
 
 impl Web {
-    /// The view around this one, if the event is a Back or Forward button.
+    /// The view around this one, if the event is a button past the middle one.
     fn around(&self, event: &NSEvent) -> Option<Retained<NSView>> {
         // SAFETY: read on the main thread; the view is retained while it is used.
-        matches!(event.buttonNumber(), 3 | 4)
+        (event.buttonNumber() > 2)
             .then(|| unsafe { self.superview() })
             .flatten()
     }

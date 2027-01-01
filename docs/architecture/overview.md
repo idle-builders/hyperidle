@@ -31,7 +31,7 @@ applications/native — the window
 
 **`applications/native`** reads and writes through one client (`applications/native/src/api.rs`) and one WebSocket (`applications/native/src/live.rs`), and asks again when a topic it listens on changes. How the screens look is in [interface/ui-design.md](../interface/ui-design.md).
 
-## The 20 actions
+## The 21 actions
 
 The server has one door per action, `POST /api/actions/<name>` (`crates/server/src/lib.rs`, `crates/server/src/actions.rs`):
 
@@ -39,7 +39,7 @@ The server has one door per action, `POST /api/actions/<name>` (`crates/server/s
 |---|---|
 | Tasks | `search_tasks` · `open_task` · `edit_task` |
 | Conversations | `search_threads` · `open_thread` · `send_message` · `adjust_thread` |
-| Documents | `search_documents` · `open_document` · `edit_document` |
+| Documents | `search_documents` · `open_document` · `edit_document` · `type_document` |
 | People | `search_users` · `open_user` · `edit_user` |
 | Plugins | `search_plugins` · `edit_plugin` |
 | Workflows | `search_workflows` · `edit_workflow` |
@@ -51,7 +51,7 @@ Alongside them, agents have one extra tool: `return_status`, which lets an agent
 
 ### Repeating a change safely
 
-The server (`crates/server/src/receipts.rs`) accepts an `X-HyperIdle-Write` header, a UUID, on `edit_task`, `edit_document`, `edit_workflow`, `edit_user`, `edit_plugin` and `adjust_thread`. It keeps the answer for a day in `write_receipts`, in the same transaction as the change. The same person sending the same request with the same key gets that answer back and nothing changes twice; another request with that key is refused (`write_key_reused`). The Mac app sends one key per form (`applications/native/src/transport.rs`), so **Try again** after a lost connection cannot make a second copy. `send_message` has its own `clientKey`.
+The server (`crates/server/src/receipts.rs`) accepts an `X-HyperIdle-Write` header, a UUID, on `edit_task`, `edit_document`, `type_document`, `edit_workflow`, `edit_user`, `edit_plugin` and `adjust_thread`. It keeps the answer for a day in `write_receipts`, in the same transaction as the change. The same person sending the same request with the same key gets that answer back and nothing changes twice; another request with that key is refused (`write_key_reused`). The Mac app sends one key per form (`applications/native/src/transport.rs`), so **Try again** after a lost connection cannot make a second copy. `send_message` has its own `clientKey`.
 
 ## Plumbing routes
 

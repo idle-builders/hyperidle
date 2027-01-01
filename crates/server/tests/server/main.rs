@@ -17,6 +17,7 @@ mod copies;
 mod delivery;
 mod directory;
 mod document_edit;
+mod document_typing;
 mod documents;
 mod events;
 mod find;

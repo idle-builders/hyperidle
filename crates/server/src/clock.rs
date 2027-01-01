@@ -126,7 +126,7 @@ pub(crate) async fn cadence(
     mut stop: tokio::sync::oneshot::Receiver<()>,
     mut run: impl AsyncFnMut() -> bool,
 ) {
-    use tokio::time::{Duration, Instant, sleep_until};
+    use tokio::time::{Instant, sleep_until};
     let mut deadline = Instant::now() + interval;
     loop {
         tokio::select! {
@@ -138,8 +138,8 @@ pub(crate) async fn cadence(
             break;
         }
         let elapsed = Instant::now().saturating_duration_since(deadline);
-        let intervals = elapsed.as_secs() / interval.as_secs() + 1;
-        deadline += Duration::from_secs(intervals.saturating_mul(interval.as_secs()));
+        let intervals = elapsed.as_nanos() / interval.as_nanos() + 1;
+        deadline += interval.saturating_mul(u32::try_from(intervals).unwrap_or(u32::MAX));
     }
 }
 
