@@ -19,6 +19,8 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
     let (m, t) = (changes(&base, &mine), changes(&base, &theirs));
     let moved = moved_into_lost(&base, [&mine, &theirs], [&m, &t]);
     let mut out: Vec<Cow<str>> = Vec::new();
+    // The line before was kept though its side deleted it.
+    let mut saved = false;
     for i in 0..=base.len() {
         // A line kept though its side deleted it keeps what parted it from the one before.
         let parted = i > 0 && base[i - 1].trim().is_empty();
@@ -50,20 +52,33 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
         let Some(&was) = base.get(i) else {
             break;
         };
-        match (m.to[i].map(|j| mine[j]), t.to[i].map(|j| theirs[j])) {
-            (Some(mine), Some(theirs)) => out.push(if mine == was {
-                theirs.into()
-            } else if key(theirs) == key(was) {
-                mine.into()
-            } else if key(mine) == key(was) {
-                theirs.into()
-            } else {
-                cells(was, mine, theirs).map_or(mine.into(), Cow::from)
-            }),
-            (Some(kept), None) if moved[i] || stays(kept, was, &m, i) => keep(&mut out, kept),
-            (None, Some(kept)) if stays(kept, was, &t, i) => keep(&mut out, kept),
-            _ => {}
-        }
+        saved = match (m.to[i].map(|j| mine[j]), t.to[i].map(|j| theirs[j])) {
+            (Some(mine), Some(theirs)) => {
+                out.push(if mine == was {
+                    theirs.into()
+                } else if key(theirs) == key(was) {
+                    mine.into()
+                } else if key(mine) == key(was) {
+                    theirs.into()
+                } else {
+                    cells(was, mine, theirs).map_or(mine.into(), Cow::from)
+                });
+                false
+            }
+            (Some(kept), None) | (None, Some(kept)) => {
+                let (side, moved) = match m.to[i] {
+                    Some(_) => (&m, moved[i]),
+                    None => (&t, false),
+                };
+                let blank = kept.trim().is_empty();
+                let stays = moved || saved && blank || stays(kept, was, side, i);
+                if stays {
+                    keep(&mut out, kept);
+                }
+                stays && !blank
+            }
+            (None, None) => false,
+        };
     }
     out.join("\n")
 }
@@ -227,16 +242,19 @@ fn words(line: &str) -> &str {
 
 /// How likely `b` is a changed form of `a`, 0 for not at all.
 fn likeness(a: &str, b: &str) -> usize {
+    // Blank lines only decide between what is as likely without them.
+    const WORDS: usize = 16;
     if a == b {
-        return a.len() * 3 + 2;
+        return (a.len() * 3 * WORDS).max(1);
     }
+    let marked = usize::from(a.chars().next() == b.chars().next());
     let [a, b] = [a, b].map(words);
     let (start, end) = ends(a, b);
     // The same start counts double: a joined or split line goes on as its first part.
     let shared = start * 2 + end;
     let close = a == b || shared > 0 && shared * 2 >= a.len().min(b.len());
     if close && !a.is_empty() {
-        shared + 1
+        (shared + marked + 1) * WORDS
     } else {
         0
     }
@@ -417,6 +435,20 @@ mod tests {
             ("- ant/- bee", "- ant1/- bee", "- antbee", "- ant1/- bee"),
             ("ant//bee/c", "ant//bee1/c", "antbee/c", "antbee//bee1/c"),
             ("ant//bee/c", "ant1//bee/c", "ant2/c", "ant1/c"),
+            // Their item is the changed form of the last one, not of the one that looks a bit alike.
+            (
+                "k2k//k3k bold//k4k bold",
+                "k2k//k3k boldb//k4k bold",
+                "k2kk3k bold//ak4k bold//a4a",
+                "k2k//k3k boldb//ak4k bold//a4a",
+            ),
+            // Two are as like it: the one with the same marker.
+            (
+                "# k3k the same//- k4k the same",
+                "# k3k//the same//- k4k the same",
+                "- ak4k tthe same",
+                "# k3k//the same//- ak4k tthe same",
+            ),
             // Two lines rewritten into one place, neither like the old one: both stay.
             ("a/old/c", "a/xx/c", "a/yy/c", "a/yy/xx/c"),
             // A new item renumbers the others, which is no change of theirs.

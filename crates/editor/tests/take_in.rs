@@ -714,7 +714,8 @@ fn round(seed: u64) -> Result<bool, String> {
             .chain(&sure_a)
             .filter(|w| !shaped && !uncoded.contains(*w))
         {
-            if !says(&b, word) {
+            // In an address it is in the text, though not to be seen.
+            if !says(&b, word) && !merged.contains(word.as_str()) {
                 return shown(&format!("{word} is lost\nmerged {merged:?}"));
             }
         }
