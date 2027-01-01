@@ -15,10 +15,10 @@ const ticking=context.audioWorklet.addModule(URL.createObjectURL(new Blob([`regi
   constructor(){super();this.left=0}
   process(){if((this.left-=128)<=0){this.left+=sampleRate/10;this.port.postMessage(0)}return true}
 })`],{type:"text/javascript"})));
-// The sound is played as in a real call, too quietly to hear: WebKit brings the other side's sound
-// in only while an element plays it, and a meter alone hears pieces of it.
+// Zero volume makes WebKit deliver intermittent silence to the meter. Keep playback active
+// at -240 dB, below even a 32-bit PCM output’s smallest step.
 const play=HTMLMediaElement.prototype.play;
-HTMLMediaElement.prototype.play=function(){this.volume=.001;return play.call(this)};
+HTMLMediaElement.prototype.play=function(){this.volume=1e-12;return play.call(this)};
 const speaker=media.play;
 media.play=stream=>{
   const end=speaker(stream);

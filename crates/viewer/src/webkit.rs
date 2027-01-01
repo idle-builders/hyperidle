@@ -65,7 +65,7 @@ fn sealed(web: &WKWebView, direct: &str, name: &str, resize: impl Fn(f64)) {
 fn show(window: &NSWindow) {
     window.setAlphaValue(0.);
     window.setIgnoresMouseEvents(true);
-    window.orderFront(None);
+    window.orderBack(None);
 }
 
 /// A window with a plain view in it, as Rune gives a place to an app.

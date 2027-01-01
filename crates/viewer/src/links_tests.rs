@@ -457,7 +457,7 @@ fn run(
     loop {
         spin(0.01);
         let done = if expected == Stays {
-            said("handled")
+            said("handled") && (name != "reload" || green(web))
         } else {
             seen() == expected
         };
