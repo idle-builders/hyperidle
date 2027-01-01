@@ -32,7 +32,7 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
     // The line before was kept though its side deleted it.
     let mut saved = false;
     // A line of code is one line, whatever stands in it.
-    let mut code = false;
+    let mut code = None;
     for i in 0..=base.len() {
         // A line kept though its side deleted it keeps what parted it from the one before.
         let parted = i > 0 && base[i - 1].trim().is_empty();
@@ -69,7 +69,7 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
         let Some(&was) = base.get(i) else {
             break;
         };
-        code ^= fence(was);
+        code = fence(code, was);
         saved = match (m.to[i].map(|j| mine[j]), t.to[i].map(|j| theirs[j])) {
             (Some(mine), Some(theirs)) => {
                 out.push(if mine == was {
@@ -79,7 +79,7 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
                 } else if key(mine) == key(was) {
                     theirs.into()
                 } else {
-                    let row = (!code).then(|| cells(was, mine, theirs)).flatten();
+                    let row = code.is_none().then(|| cells(was, mine, theirs)).flatten();
                     row.map_or(mine.into(), Cow::from)
                 });
                 false
@@ -201,10 +201,36 @@ fn split(row: &str) -> Option<Vec<String>> {
 /// A table of a text: its first line and its rows' parts. The second row is the one of dashes.
 type Table = (usize, Vec<Vec<String>>);
 
-/// Whether a line opens or closes a code block.
-fn fence(line: &str) -> bool {
-    let line = line.trim_start_matches([' ', '>', '-']);
-    line.starts_with("```") || line.starts_with("~~~")
+/// The code block the text is in after `line`: its mark and how many of them opened it. Only as
+/// many of the same, alone on their line, close it.
+fn fence(open: Option<(char, usize)>, line: &str) -> Option<(char, usize)> {
+    let mut line = line.trim_start_matches([' ', '>']);
+    // It may open behind the marks of list items.
+    while open.is_none() {
+        let item = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        let marks: &[char] = if item.len() < line.len() {
+            &['.', ')']
+        } else {
+            &['-', '*', '+']
+        };
+        match item
+            .strip_prefix(marks)
+            .filter(|rest| rest.starts_with(' '))
+        {
+            Some(rest) => line = rest.trim_start_matches([' ', '>']),
+            None => break,
+        }
+    }
+    let Some(mark) = line.chars().next().filter(|c| ['`', '~'].contains(c)) else {
+        return open;
+    };
+    let rest = line.trim_start_matches(mark);
+    let long = line.len() - rest.len();
+    match open {
+        None if long >= 3 && !(mark == '`' && rest.contains('`')) => Some((mark, long)),
+        Some((by, least)) if by == mark && long >= least && rest.trim().is_empty() => None,
+        _ => open,
+    }
 }
 
 fn tables(text: &[Cow<str>]) -> Vec<Table> {
@@ -214,12 +240,12 @@ fn tables(text: &[Cow<str>]) -> Vec<Table> {
     let mut out = Vec::new();
     let mut from = 0;
     // What is in a code block is no table.
-    let mut code = false;
+    let mut code = None;
     while from + 1 < text.len() {
-        code ^= fence(&text[from]);
+        code = fence(code, &text[from]);
         // A row of dashes under it makes a line the start of a table.
         let second = parts(&text[from + 1]);
-        if code
+        if code.is_some()
             || !second.is_some_and(|r| r[1..r.len() - 1].iter().all(dashes))
             || parts(&text[from]).is_none()
         {
@@ -1678,6 +1704,35 @@ mod tests {
             wrong, 0,
             "{wrong} of {rounds} rounds wrong; the shortest:\n{shown}"
         );
+    }
+
+    #[test]
+    fn a_row_is_one_line_in_a_code_block_only() {
+        for (before, code) in [
+            ("~~~", true),
+            ("```rust", true),
+            ("- ```", true),
+            ("* ```", true),
+            ("12. > ~~~", true),
+            ("> ```", true),
+            // Not what closes it: another mark, fewer of them, words behind them.
+            ("```/~~~", true),
+            ("````/```", true),
+            ("```/``` x", true),
+            ("~~~/~~~", false),
+            ("```/~~~/```", false),
+            ("````/```/`````", false),
+            ("- ```/  ```", false),
+            ("``` a `b`", false),
+            ("``", false),
+        ] {
+            let text = |row: &str| format!("{before}/{row}");
+            assert_eq!(
+                merged(&text("|A|B|"), &text("|X|B|"), &text("|A|Y|")),
+                text(if code { "|X|B|" } else { "|X|Y|" }),
+                "{before}"
+            );
+        }
     }
 
     #[test]
