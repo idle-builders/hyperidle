@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::mem::discriminant;
+use std::rc::Rc;
 
 use hyperidle_editor::{Editor, Format, Frame, Hold, Kind, ListKind, Pos};
 
@@ -79,13 +80,6 @@ fn their_changes_come_in_beside_mine() {
             "- [ ] a\n\n  - [x] b\n\nend",
             "- [ ] a\n\n  - [x] b\n\nendx",
         ),
-        // They join two blocks while I write in the first: nothing of the second is lost.
-        (
-            "first\n\nsecond",
-            ("first", " mine"),
-            "firstsecond",
-            "first mine\n\nsecond",
-        ),
         // Code, a rule and a link.
         (
             "```\nlet a\n```\n\n---\n\n[here](http://a.b)",
@@ -99,12 +93,6 @@ fn their_changes_come_in_beside_mine() {
             ("c", "x"),
             "| a | b |\n| --- | --- |\n| c | d |\n| e | f |",
             "| a | b |\n| --- | --- |\n| cx | d |\n| e | f |\n",
-        ),
-        (
-            "| a | b |\n| --- | --- |\n| c | d |",
-            ("d", "x"),
-            "| a | n | b |\n| --- | --- | --- |\n| c | m | d |",
-            "| a | n | b |\n| --- | --- | --- |\n| c | m | dx |\n",
         ),
         (
             "| a | b |\n| --- | --- |\n| c | d |",
@@ -125,20 +113,6 @@ fn their_changes_come_in_beside_mine() {
 }
 
 #[test]
-fn a_table_both_reshaped_is_mine() {
-    let base = "| a |\n| --- |\n| b |";
-    let mut editor = Editor::load(base);
-    // Tab in the last cell makes another row.
-    let end = find(&editor, "b");
-    editor.select(Pos::new(end.block, 1), Pos::new(end.block, 1));
-    editor.tab(false);
-    editor.type_text("c");
-    let mine = editor.save();
-    assert!(!editor.take_in(base, "| a | n |\n| --- | --- |\n| b | m |"));
-    assert_eq!(editor.save(), mine);
-}
-
-#[test]
 fn what_markdown_cannot_say_stays_until_they_change_the_block() {
     let mut editor = Editor::load("one\n\ntwo");
     put(&mut editor, "one", " ");
@@ -154,6 +128,18 @@ fn what_markdown_cannot_say_stays_until_they_change_the_block() {
     // My block that only differs by such a space is theirs when they write in it.
     assert!(editor.take_in("one\n\ntwo\n\nthree", "one more\n\ntwo\n\nthree"));
     assert_eq!(editor.blocks()[0].text(), "one more");
+}
+
+#[test]
+fn only_what_differs_is_replaced() {
+    let base = "one\n\ntwo\n\nthree";
+    let mut editor = Editor::load(base);
+    let before = editor.blocks().to_vec();
+    editor.take_in(base, "one\n\ntwo more\n\nthree");
+    let kept: Vec<bool> = (0..3)
+        .map(|i| Rc::ptr_eq(&before[i], &editor.blocks()[i]))
+        .collect();
+    assert_eq!(kept, [true, false, true]);
 }
 
 #[test]
@@ -586,6 +572,32 @@ fn round(seed: u64) -> Result<bool, String> {
     // cell, a heading with a break): the words of such a round are not compared.
     let reads_back = |s: &str| !s.contains("[table]") && lines(&settled(s)) == lines(s);
     let mut exact = reads_back(&sent) && reads_back(&mine);
+    // A table merges line by line: a column one side adds or takes out costs the cells the other
+    // wrote in.
+    let widths = |e: &Editor| -> Vec<usize> {
+        let mut rows: Vec<(u32, u32, HashSet<u32>)> = Vec::new();
+        for path in e.blocks().iter().map(|x| &x.path) {
+            let Some(at) = path.iter().position(|f| matches!(f, Frame::Table(_))) else {
+                continue;
+            };
+            let [table, row, cell] = [0, 1, 2].map(|d| path[at + d].id());
+            match rows.iter_mut().find(|r| r.0 == table) {
+                Some(first) if first.1 == row => {
+                    first.2.insert(cell);
+                }
+                Some(_) => {}
+                None => rows.push((table, row, HashSet::from([cell]))),
+            }
+        }
+        rows.iter().map(|r| r.2.len()).collect()
+    };
+    let were = widths(&Editor::load(&base));
+    let reshaped = |e: &Editor| {
+        let are = widths(e);
+        let count = |of: &[usize], w: usize| of.iter().filter(|&&x| x == w).count();
+        were.iter().any(|&w| count(&are, w) < count(&were, w))
+    };
+    let shaped = reshaped(&a) || reshaped(&b);
     let words_b: Vec<String> = typed_b.into_iter().filter(|w| says(&b, w)).collect();
     let words_a: Vec<String> = typed_a.into_iter().filter(|w| says(&a, w)).collect();
     // Of their words, those they only typed into a block I left as it was, where they took no text
@@ -598,6 +610,21 @@ fn round(seed: u64) -> Result<bool, String> {
             .filter(|x| x.table().is_some())
             .map(|x| x.text())
             .collect()
+    };
+    // A line is what is merged: one I changed in any way, its list marker too, is mine.
+    let unnumbered = |text: &str| -> Vec<String> {
+        let line = |l: &str| {
+            let item = l.trim_start_matches([' ', '>']);
+            let rest = item.trim_start_matches(|c: char| c.is_ascii_digit());
+            let lead = &l[..l.len() - item.len()];
+            format!("{lead}{}", rest.trim_end())
+        };
+        text.lines().map(line).collect()
+    };
+    let (were, are) = (unnumbered(&base), unnumbered(&mine));
+    let mine_left = |k: &str| {
+        let line = were.iter().find(|l| l.contains(k));
+        line.is_some_and(|line| are.contains(line))
     };
     let only_typed = |word: &str| {
         let theirs = a.blocks().iter().find(|x| x.text().contains(word));
@@ -617,10 +644,28 @@ fn round(seed: u64) -> Result<bool, String> {
                     .blocks()
                     .iter()
                     .find(|x| x.text().contains(k.as_str()));
-                was.is_some_and(|was| was.text() == text) && holding(&b, k) == holding(&base_doc, k)
+                was.is_some_and(|was| was.text() == text)
+                    && mine_left(k)
+                    && holding(&b, k) == holding(&base_doc, k)
             })
     };
     let sure_a: Vec<String> = words_a.iter().filter(|w| only_typed(w)).cloned().collect();
+    // A line of code can come to stand outside its block when the other side changes code, and
+    // then reads as Markdown again: a link's address or a table there holds less than was typed.
+    let code = |e: &Editor| -> Vec<(String, usize)> {
+        e.blocks()
+            .iter()
+            .filter(|x| x.is_code())
+            .map(|x| (x.text(), x.path.len()))
+            .collect()
+    };
+    let uncoded: Vec<String> = words_b
+        .iter()
+        .filter(|w| {
+            code(&a) != code(&base_doc) && code(&b).iter().any(|x| x.0.contains(w.as_str()))
+        })
+        .cloned()
+        .collect();
     // What I have in hand when their change arrives: words, a block, a gap, cells or all of it.
     hold(&mut b, &mut random);
     b.take_in(&base, &sent);
@@ -630,11 +675,18 @@ fn round(seed: u64) -> Result<bool, String> {
     exact &= !unsayable(&b);
     let merged = b.save();
     let once = settled(&merged);
+    // A code block that begins or ends with an empty line does not read back the same.
+    let code_ends_empty = once.contains("```\n\n") || once.contains("\n\n```\n");
+    exact &= !code_ends_empty || settled(&once) == once;
     if exact {
         if settled(&once) != once {
             return shown(&format!("not stable\nmerged {merged:?}\nthen   {once:?}"));
         }
-        for word in words_b.iter().chain(&sure_a) {
+        for word in words_b
+            .iter()
+            .chain(&sure_a)
+            .filter(|w| !shaped && !uncoded.contains(*w))
+        {
             if !says(&b, word) {
                 return shown(&format!("{word} is lost\nmerged {merged:?}"));
             }
@@ -648,8 +700,7 @@ fn round(seed: u64) -> Result<bool, String> {
             a.save()
         ));
     }
-    // Blank lines aside: whether a list is loose stays as each editor made it.
-    if exact && lines(&settled(&a.save())) != lines(&once) {
+    if exact && settled(&a.save()) != once {
         return shown(&format!(
             "the two differ\nmerged {merged:?}\nthere  {:?}",
             a.save()
@@ -678,7 +729,7 @@ fn round(seed: u64) -> Result<bool, String> {
     if sent == base || alone_breaks {
         return Ok(exact);
     }
-    let stay: Vec<&String> = sure_a.iter().filter(|w| says(&b, w)).collect();
+    let stay: Vec<&String> = sure_a.iter().filter(|w| !shaped && says(&b, w)).collect();
     while b.depths().0 > 0 {
         b.undo();
         if let Some(why) = broken(&b) {

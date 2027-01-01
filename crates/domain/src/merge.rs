@@ -1,159 +1,148 @@
-//! One three-way merge of two edits of the same sequence: a document's blocks in the editor,
-//! the lines of an agent's file in the runner. Both must decide the same.
+//! One three-way merge of two edits of a Markdown text, by lines. The editor and the runner,
+//! for an agent's file, must decide the same.
 
-/// Which side's element a piece takes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum From {
-    Mine,
-    Theirs,
-}
-
-/// One element of the merged sequence and where it stands in each of the three.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Piece {
-    pub base: Option<usize>,
-    pub mine: Option<usize>,
-    pub theirs: Option<usize>,
-    /// Both sides changed it, each in its own way; mine is taken.
-    pub both: bool,
-    pub from: From,
-}
+use std::borrow::Cow;
 
 /// Past this many differences the stretch between the first and last one counts as replaced.
 const FAR: usize = 4000;
-/// Past this many pairs a replaced stretch is paired by position alone.
+/// Past this many pairs nothing in a replaced stretch is paired.
 const PAIRS: usize = 250_000;
 
-/// A change one side made is taken, changes of different elements both stay, and one both made
-/// counts once. An element both changed is mine; one that was deleted by one and changed by the
+/// A change one side made is taken, changes of different lines both stay, and one both made
+/// counts once. A line both changed is mine; one that was deleted by one and changed by the
 /// other stays, changed. What both put in at one place stays, theirs first.
-///
-/// `alike` says which new element is the changed form of which old one: `None` never, `Some(0)`
-/// only when it stands exactly in its place, more the likelier. `within` says that an element's
-/// words stand in another's: when their change of an element loses to mine, what they joined into
-/// it stays and what they split off it goes.
-pub fn merge<T: PartialEq>(
-    base: &[T],
-    mine: &[T],
-    theirs: &[T],
-    alike: impl Fn(&T, &T) -> Option<usize>,
-    within: impl Fn(&T, &T) -> bool,
-) -> Vec<Piece> {
-    let m = changes(base, mine, &alike);
-    let t = changes(base, theirs, &alike);
-    let mut out = Vec::with_capacity(mine.len().max(theirs.len()));
-    // Their last element before here, when it lost to mine: its place in the base and in theirs.
-    let mut lost: Option<(usize, usize)> = None;
-    for i in 0..=base.len() {
-        let split = |b: usize| lost.is_some_and(|(was, _)| within(&theirs[b], &base[was]));
-        let put: Vec<usize> = t.put[i].iter().copied().filter(|&b| !split(b)).collect();
-        inserted(&mut out, mine, theirs, &m.put[i], &put);
-        if i == base.len() {
-            break;
-        }
-        let (a, b) = (m.to[i], t.to[i]);
-        let mine_changed = a.is_none_or(|a| mine[a] != base[i]);
-        let theirs_changed = b.is_none_or(|b| theirs[b] != base[i]);
-        let joined =
-            b.is_none() && !mine_changed && lost.is_some_and(|(_, t)| within(&base[i], &theirs[t]));
-        let from = match (a, b) {
-            (Some(_), None) if joined => From::Mine,
-            (None, None) => continue,
-            (Some(_), None) if mine_changed => From::Mine,
-            (None, Some(_)) if theirs_changed => From::Theirs,
-            (None, _) | (_, None) => continue,
-            _ if !mine_changed && theirs_changed => From::Theirs,
-            _ => From::Mine,
-        };
-        let both = matches!((a, b), (Some(a), Some(b))
-            if mine_changed && theirs_changed && mine[a] != theirs[b]);
-        if let Some(b) = b {
-            lost = both.then_some((i, b));
-        }
-        out.push(Piece {
-            base: Some(i),
-            mine: a,
-            theirs: b,
-            both,
-            from,
-        });
+pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
+    // With nothing before, two writers' first words are two paragraphs, not one of two lines.
+    if base.is_empty() && mine != theirs && !mine.is_empty() && !theirs.is_empty() {
+        return format!("{theirs}\n\n{mine}");
     }
-    out
+    let [base, mine, theirs] = [base, mine, theirs].map(|s| s.split('\n').collect::<Vec<_>>());
+    let (m, t) = (changes(&base, &mine), changes(&base, &theirs));
+    let mut out: Vec<Cow<str>> = Vec::new();
+    for i in 0..=base.len() {
+        let ours: Vec<&str> = m.put[i].iter().map(|&j| mine[j]).collect();
+        let others: Vec<&str> = t.put[i].iter().map(|&j| theirs[j]).collect();
+        let start = ours
+            .iter()
+            .zip(&others)
+            .take_while(|(a, b)| key(a) == key(b))
+            .count();
+        // A blank line alone is not the same change: it parts what each side put in.
+        let once = ours == others || ours[..start].iter().any(|l| !l.is_empty());
+        out.extend(others.into_iter().map(Cow::from));
+        out.extend(
+            ours[if once { start } else { 0 }..]
+                .iter()
+                .map(|&l| l.into()),
+        );
+        let Some(&was) = base.get(i) else {
+            break;
+        };
+        match (m.to[i].map(|j| mine[j]), t.to[i].map(|j| theirs[j])) {
+            (Some(mine), Some(theirs)) => out.push(if mine == was {
+                theirs.into()
+            } else if key(theirs) == key(was) {
+                mine.into()
+            } else if key(mine) == key(was) {
+                theirs.into()
+            } else {
+                cells(was, mine, theirs).map_or(mine.into(), Cow::from)
+            }),
+            (Some(kept), None) if stays(kept, was, &m, i) => out.push(kept.into()),
+            (None, Some(kept)) if stays(kept, was, &t, i) => out.push(kept.into()),
+            _ => {}
+        }
+    }
+    out.join("\n")
 }
 
-/// What both put in before one element of the base.
-fn inserted<T: PartialEq>(
-    out: &mut Vec<Piece>,
-    mine: &[T],
-    theirs: &[T],
-    put_mine: &[usize],
-    put_theirs: &[usize],
-) {
-    let piece = |mine, theirs, from| Piece {
-        base: None,
-        mine,
-        theirs,
-        both: false,
-        from,
-    };
-    let mut done = 0;
-    for &a in put_mine {
-        // The same element on both sides counts once.
-        match put_theirs[done..]
-            .iter()
-            .position(|&b| theirs[b] == mine[a])
-        {
-            Some(at) => {
-                for &b in &put_theirs[done..done + at] {
-                    out.push(piece(None, Some(b), From::Theirs));
-                }
-                out.push(piece(Some(a), Some(put_theirs[done + at]), From::Mine));
-                done += at + 1;
+/// Whether a line one side deleted stays: the other changed it, or it is a blank line beside
+/// lines that side put in, which would run together without it.
+fn stays(kept: &str, was: &str, side: &Changes, i: usize) -> bool {
+    let parts = !side.put[i].is_empty() || !side.put[i + 1].is_empty();
+    key(kept) != key(was) || kept.trim().is_empty() && parts
+}
+
+/// A line without the number of an ordered list item, as one new item renumbers all after it,
+/// and without spaces at its end, which reading drops.
+fn key(line: &str) -> (&str, &str) {
+    let line = line.trim_end();
+    let item = line.trim_start_matches([' ', '>']);
+    let rest = item.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() < item.len() && (rest.starts_with(". ") || rest.starts_with(") ")) {
+        (&line[..line.len() - item.len()], rest)
+    } else {
+        ("", line)
+    }
+}
+
+/// Two forms of one table row, cell by cell.
+fn cells(base: &str, mine: &str, theirs: &str) -> Option<String> {
+    let split = |row: &str| {
+        let mut out = vec![String::new()];
+        let mut escaped = false;
+        for c in row.chars() {
+            if c == '|' && !escaped {
+                out.push(String::new());
+            } else {
+                out.last_mut().expect("a cell").push(c);
             }
-            None => {
-                // Theirs come first.
-                for &b in &put_theirs[done..] {
-                    if !put_mine.iter().any(|&a| mine[a] == theirs[b]) {
-                        out.push(piece(None, Some(b), From::Theirs));
-                        done += 1;
-                    } else {
-                        break;
-                    }
-                }
-                out.push(piece(Some(a), None, From::Mine));
-            }
+            escaped = c == '\\' && !escaped;
         }
+        (row.ends_with('|') && out.len() > 2).then_some(out)
+    };
+    let (base, mine, theirs) = (split(base)?, split(mine)?, split(theirs)?);
+    if mine.len() != base.len() || theirs.len() != base.len() {
+        return None;
     }
-    for &b in &put_theirs[done..] {
-        out.push(piece(None, Some(b), From::Theirs));
-    }
+    let cell = |((b, m), t): ((&String, String), String)| if m == *b { t } else { m };
+    let row: Vec<String> = base.iter().zip(mine).zip(theirs).map(cell).collect();
+    Some(row.join("|"))
 }
 
 struct Changes {
-    /// What each element of the base became.
+    /// What each line of the base became.
     to: Vec<Option<usize>>,
-    /// What is new before each element of the base, and at its end.
+    /// What is new before each line of the base, and at its end.
     put: Vec<Vec<usize>>,
 }
 
-fn changes<T: PartialEq>(
-    base: &[T],
-    side: &[T],
-    alike: &impl Fn(&T, &T) -> Option<usize>,
-) -> Changes {
+fn changes(base: &[&str], side: &[&str]) -> Changes {
     let mut out = Changes {
         to: vec![None; base.len()],
         put: vec![Vec::new(); base.len() + 1],
     };
     let (mut i, mut j) = (0, 0);
-    for (a, b) in same(base, side)
-        .into_iter()
-        .chain([(base.len(), side.len())])
-    {
+    let keys = [base, side].map(|lines| lines.iter().map(|l| key(l)).collect::<Vec<_>>());
+    let equal = same(&keys[0], &keys[1]);
+    // A blank line with nothing equal right beside it says nothing about what became of what:
+    // paired by itself it would part a line from its changed form.
+    let words = |i: usize| !base[i].trim().is_empty();
+    let firm = |n: usize| {
+        let (a, b) = equal[n];
+        let beside = [n.wrapping_sub(1), n + 1];
+        words(a)
+            || beside.iter().filter_map(|&m| equal.get(m)).any(|&(x, y)| {
+                words(x)
+                    && (x, y)
+                        == if x < a {
+                            (a - 1, b.wrapping_sub(1))
+                        } else {
+                            (a + 1, b + 1)
+                        }
+            })
+    };
+    let anchors: Vec<(usize, usize)> = (0..equal.len())
+        .filter(|&n| firm(n))
+        .map(|n| equal[n])
+        .collect();
+    for (a, b) in anchors.into_iter().chain([(base.len(), side.len())]) {
         let mut next = (i, j);
-        for (x, y) in pairs(&base[i..a], &side[j..b], alike) {
+        let [x, y] =
+            [&keys[0][i..a], &keys[1][j..b]].map(|k| k.iter().map(|k| k.1).collect::<Vec<_>>());
+        for (x, y) in pairs(&x, &y) {
             let (x, y) = (i + x, j + y);
-            // New elements stand as early as they can, so that both sides agree on where.
+            // New lines stand as early as they can, so that both sides agree on where.
             out.put[next.0].extend(next.1..y);
             out.to[x] = Some(y);
             next = (x + 1, y + 1);
@@ -167,8 +156,49 @@ fn changes<T: PartialEq>(
     out
 }
 
+/// How much two texts have the same at their start and at their end, in bytes of whole letters.
+pub fn ends(a: &str, b: &str) -> (usize, usize) {
+    let start: usize = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(x, y)| x == y)
+        .map(|c| c.0.len_utf8())
+        .sum();
+    let end = a[start..]
+        .chars()
+        .rev()
+        .zip(b[start..].chars().rev())
+        .take_while(|(x, y)| x == y)
+        .map(|c| c.0.len_utf8())
+        .sum();
+    (start, end)
+}
+
+/// How likely `b` is a changed form of `a`, 0 for not at all. Markers around the words say
+/// nothing.
+fn likeness(a: &str, b: &str) -> usize {
+    if a == b {
+        return a.len() * 3 + 2;
+    }
+    let [a, b] = [a, b].map(|s| {
+        // A tick box's `x` is a marker too.
+        let s = s.trim_start_matches([' ', '>', '-']);
+        let s = s.strip_prefix("[x] ").unwrap_or(s);
+        s.trim_matches(|c: char| !c.is_alphanumeric())
+    });
+    let (start, end) = ends(a, b);
+    // The same start counts double: a joined or split line goes on as its first part.
+    let shared = start * 2 + end;
+    let close = a == b || shared > 0 && shared * 2 >= a.len().min(b.len());
+    if close && !a.is_empty() {
+        shared + 1
+    } else {
+        0
+    }
+}
+
 /// The longest run of equal elements in order (Myers).
-fn same<T: PartialEq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
+pub fn same<T: PartialEq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
     let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let end = a[start..]
         .iter()
@@ -250,57 +280,38 @@ fn walk_back(trace: &[Vec<usize>], n: isize, m: isize) -> Vec<(usize, usize)> {
     out
 }
 
-/// Which elements of a replaced stretch are the changed form of which.
-fn pairs<T>(a: &[T], b: &[T], alike: &impl Fn(&T, &T) -> Option<usize>) -> Vec<(usize, usize)> {
+/// Which texts of a replaced stretch are the changed form of which: the choice of pairs, in
+/// order, that are the most alike.
+pub fn pairs(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
     let (n, m) = (a.len(), b.len());
-    if n == 0 || m == 0 {
-        return Vec::new();
-    }
-    let in_place = |from: (usize, usize), to: (usize, usize), out: &mut Vec<(usize, usize)>| {
-        if to.0 - from.0 == to.1 - from.1 {
-            out.extend(
-                (from.0..to.0)
-                    .zip(from.1..to.1)
-                    .filter(|&(i, j)| alike(&a[i], &b[j]).is_some()),
-            );
-        }
-    };
-    let mut anchors = Vec::new();
-    if n * m <= PAIRS && (n > 1 || m > 1) {
-        // The order-keeping choice of pairs that are the most alike.
-        let mut best = vec![0; (n + 1) * (m + 1)];
-        let at = |i: usize, j: usize| i * (m + 1) + j;
-        let mut score = vec![0; n * m];
-        for i in (0..n).rev() {
-            for j in (0..m).rev() {
-                let s = alike(&a[i], &b[j]).unwrap_or(0);
-                score[i * m + j] = s;
-                let skip = best[at(i + 1, j)].max(best[at(i, j + 1)]);
-                let take = if s > 0 { s + best[at(i + 1, j + 1)] } else { 0 };
-                best[at(i, j)] = skip.max(take);
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < n && j < m {
-            let s = score[i * m + j];
-            if s > 0 && best[at(i, j)] == s + best[at(i + 1, j + 1)] {
-                anchors.push((i, j));
-                (i, j) = (i + 1, j + 1);
-            } else if best[at(i, j)] == best[at(i + 1, j)] {
-                i += 1;
-            } else {
-                j += 1;
-            }
-        }
-    }
     let mut out = Vec::new();
-    let mut from = (0, 0);
-    for &(i, j) in &anchors {
-        in_place(from, (i, j), &mut out);
-        out.push((i, j));
-        from = (i + 1, j + 1);
+    if n * m == 0 || n * m > PAIRS {
+        return out;
     }
-    in_place(from, (n, m), &mut out);
+    let mut best = vec![0; (n + 1) * (m + 1)];
+    let at = |i: usize, j: usize| i * (m + 1) + j;
+    let mut score = vec![0; n * m];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let s = likeness(a[i], b[j]);
+            score[i * m + j] = s;
+            let skip = best[at(i + 1, j)].max(best[at(i, j + 1)]);
+            let take = if s > 0 { s + best[at(i + 1, j + 1)] } else { 0 };
+            best[at(i, j)] = skip.max(take);
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        let s = score[i * m + j];
+        if s > 0 && best[at(i, j)] == s + best[at(i + 1, j + 1)] {
+            out.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        } else if best[at(i, j)] == best[at(i + 1, j)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
     out
 }
 
@@ -308,56 +319,65 @@ fn pairs<T>(a: &[T], b: &[T], alike: &impl Fn(&T, &T) -> Option<usize>) -> Vec<(
 mod tests {
     use super::*;
 
-    /// Words that begin the same are forms of one another; `_` is an empty line.
-    fn alike(a: &&str, b: &&str) -> Option<usize> {
-        let same = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
-        (*a != "_").then_some(same)
-    }
-
+    /// `/` parts the lines.
     fn merged(base: &str, mine: &str, theirs: &str) -> String {
-        let words = |s: &'static str| s.split_whitespace().collect::<Vec<_>>();
-        let [b, m, t] = [base, mine, theirs].map(|s| words(s.to_owned().leak()));
-        let within = |part: &&str, whole: &&str| *part != "_" && whole.contains(part);
-        let pieces = merge(&b, &m, &t, alike, within);
-        let word = |p: &Piece| match p.from {
-            From::Mine => m[p.mine.unwrap()],
-            From::Theirs => t[p.theirs.unwrap()],
-        };
-        pieces.iter().map(word).collect::<Vec<_>>().join(" ")
+        let text = |s: &str| s.replace('/', "\n");
+        lines(&text(base), &text(mine), &text(theirs)).replace('\n', "/")
     }
 
     #[test]
     fn each_sides_changes_stay_and_mine_wins_a_clash() {
         for (base, mine, theirs, result) in [
             // One side only.
-            ("a b c", "a b c", "a B c", "a B c"),
-            ("a b c", "a c", "a b c", "a c"),
-            ("a b c", "a b c", "a b x c", "a b x c"),
-            // Elements right beside each other.
-            ("a b c", "a1 b c", "a b1 c", "a1 b1 c"),
-            ("a b", "a1 b", "a b1", "a1 b1"),
+            ("a/b/c", "a/b/c", "a/B/c", "a/B/c"),
+            ("a/b/c", "a/c", "a/b/c", "a/c"),
+            ("a/b/c", "a/b/c", "a/b/x/c", "a/b/x/c"),
+            // Lines right beside each other.
+            (
+                "ant/bee/cat",
+                "ant1/bee/cat",
+                "ant/bee1/cat",
+                "ant1/bee1/cat",
+            ),
             // The same change counts once, and a clash is mine.
-            ("a b", "a b1", "a b1", "a b1"),
-            ("a b", "a b x", "a b x", "a b x"),
-            ("a b", "a b1", "a b2", "a b1"),
-            // They joined two, or split one, that I changed: nothing of mine goes, nothing doubles.
-            ("ab cd", "ab1 cd", "abcd", "ab1 cd"),
-            ("abcd e", "abcd1 e", "ab cd e", "abcd1 e"),
+            ("ant", "ant1", "ant1", "ant1"),
+            ("ant", "ant/x", "ant/x", "ant/x"),
+            ("ant", "ant1", "ant2", "ant1"),
             // Deleted by one, changed by the other.
-            ("a b c", "a c", "a b1 c", "a b1 c"),
-            ("a b c", "a b1 c", "a c", "a b1 c"),
-            ("a b c", "a c", "a c", "a c"),
-            // Both put something at one place.
-            ("a b", "a m b", "a t b", "a t m b"),
-            ("a", "a x y", "a x z", "a x z y"),
-            // Their new element before the one they changed does not cost it.
-            ("a b", "a b1", "a new b2", "a new b1"),
-            ("a b", "a b1", "a b2 new", "a b1 new"),
-            // A rewrite in place is a change; an empty line is nobody's.
-            ("a b c", "a x c", "a y c", "a x c"),
-            ("a _", "a x", "a y", "a y x"),
-            ("", "x", "y", "y x"),
-            ("a b c", "a b c", "", ""),
+            ("a/bee/c", "a/c", "a/bee1/c", "a/bee1/c"),
+            ("a/bee/c", "a/bee1/c", "a/c", "a/bee1/c"),
+            ("a/b/c", "a/c", "a/c", "a/c"),
+            // The blank lines around what one side added stay, though the other deleted them.
+            ("x//y", "x//new//more//y", "x", "x//new//more/"),
+            // Both put lines in at one place.
+            ("a/b", "a/m/b", "a/t/b", "a/t/m/b"),
+            ("a", "a/x/y", "a/x/z", "a/x/z/y"),
+            ("", "x", "y", "y//x"),
+            ("ant", "ant ", "ant more", "ant more"),
+            ("a", "a//x", "a//y", "a//y//x"),
+            // Their new line before the one they changed does not cost it.
+            ("ant", "ant1", "new/ant2", "new/ant1"),
+            ("ant", "ant1", "ant2/new", "ant1/new"),
+            // Two lines rewritten into one place, neither like the old one: both stay.
+            ("a/old/c", "a/xx/c", "a/yy/c", "a/yy/xx/c"),
+            // A new item renumbers the others, which is no change of theirs.
+            (
+                "1. a/2. bee",
+                "1. a/2. bee1",
+                "1. a/2. new/3. bee",
+                "1. a/2. new/2. bee1",
+            ),
+            ("1. a/2. b", "1. a/2. bx", "3. a/4. b", "3. a/2. bx"),
+            // One row, two cells.
+            ("| c | d |", "| cx | d |", "| c | dy |", "| cx | dy |"),
+            (
+                r"| c \| d | e |",
+                r"| c \| dx | e |",
+                r"| c \| d | ey |",
+                r"| c \| dx | ey |",
+            ),
+            ("| c | d |", "| cx | d |", "| cy | d |", "| cx | d |"),
+            ("a/b/c", "a/b/c", "", ""),
         ] {
             assert_eq!(
                 merged(base, mine, theirs),
@@ -368,24 +388,17 @@ mod tests {
     }
 
     #[test]
-    fn a_long_document_keeps_far_apart_changes() {
+    fn a_long_text_keeps_far_apart_changes() {
         let base: Vec<String> = (0..5000).map(|i| format!("line {i}")).collect();
         let (mut mine, mut theirs) = (base.clone(), base.clone());
         mine[10] = "line mine".into();
         mine.insert(4000, "put".into());
         theirs[4990] = "line theirs".into();
         theirs.remove(20);
-        let pieces = merge(&base, &mine, &theirs, |_, _| Some(0), |_, _| false);
-        let text: Vec<&str> = pieces
-            .iter()
-            .map(|p| match p.from {
-                From::Mine => mine[p.mine.unwrap()].as_str(),
-                From::Theirs => theirs[p.theirs.unwrap()].as_str(),
-            })
-            .collect();
+        let text = lines(&base.join("\n"), &mine.join("\n"), &theirs.join("\n"));
         let mut expected = mine.clone();
         expected[4991] = "line theirs".into();
         expected.remove(20);
-        assert_eq!(text, expected);
+        assert_eq!(text, expected.join("\n"));
     }
 }
