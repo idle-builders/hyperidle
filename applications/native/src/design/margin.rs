@@ -15,6 +15,44 @@ pub const APART: f32 = 8.;
 /// app.css `.mg`.
 pub const WIDTH: f32 = 272.;
 
+/// Someone else's cursor in the text: its width, and the size of the name over it.
+const CURSOR: f32 = 2.;
+const NAME_SIZE: f32 = 10.;
+const NAME_LINE: f32 = 14.;
+
+/// Someone else's cursor at (`x`, `y`) of the page: a bar as tall as the line, and their name over
+/// it while `name` is given, kept left of `edge`. It takes no press and is not read aloud.
+pub fn cursor(key: &str, [x, y, h]: [f32; 3], edge: f32, name: Option<&str>) -> Vec<El> {
+    let t = theme();
+    let bar = el().key(key.to_owned()).size(CURSOR, h).fill(t.ink_2).pin(
+        Some(x - CURSOR / 2.),
+        Some(y),
+        None,
+        None,
+    );
+    let name = name.map(|name| {
+        let mut font = t.t_label;
+        (font.size, font.line_height) = (NAME_SIZE, NAME_LINE);
+        // The room before it gives way where the name would pass the edge.
+        row()
+            .w(edge)
+            .pin(Some(0.), Some(y - NAME_LINE), None, None)
+            .child(el().w(x - CURSOR / 2.).shrink().min_w(0.))
+            .child(
+                row()
+                    .px(t.sp_1)
+                    .radius(t.r_sm)
+                    .fill(t.ink_2)
+                    .child(words(name, font, t.surface)),
+            )
+    });
+    std::iter::once(bar)
+        .chain(name)
+        // It jumps to its place, as a caret does.
+        .map(|part| part.instant_changes().paint_order(1).inert().a11y_hidden())
+        .collect()
+}
+
 /// Keep cards in flow so the page can scroll to a growing reply on the first frame.
 pub fn column(cards: Vec<El>) -> El {
     col()

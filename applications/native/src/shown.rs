@@ -120,10 +120,19 @@ impl State {
         // The connection is back: read after the rest, so each list starts once.
         let mut again = false;
         while let Some(event) = self.live.as_ref().and_then(live::Live::next) {
+            // A cursor draws nothing by itself: `poll_cursors` says whether it shows.
+            if let live::Event::Cursor { document, user, at } = &event {
+                self.cursor_heard(document, user, *at);
+                continue;
+            }
             changed = true;
             match event {
                 live::Event::Changed(topic) => self.changed(&topic),
-                live::Event::Again => again = true,
+                live::Event::Again => {
+                    again = true;
+                    self.cursors_lost();
+                }
+                live::Event::Cursor { .. } => {}
                 live::Event::Signal { from, huddle, data } => {
                     #[cfg(target_os = "macos")]
                     self.huddle_signal(&huddle, &from, &data);
@@ -132,6 +141,7 @@ impl State {
                 }
                 live::Event::Dropped => {
                     again = false;
+                    self.cursors_lost();
                     #[cfg(target_os = "macos")]
                     self.huddle_dropped();
                     // The workspace may have restarted elsewhere, or signed this person out.

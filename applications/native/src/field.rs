@@ -162,6 +162,15 @@ impl Field {
         self.goal = None;
     }
 
+    /// The text has the keyboard.
+    pub(crate) fn focused(&self) -> bool {
+        self.focused
+    }
+
+    pub(crate) fn caret(&self) -> Pos {
+        self.editor.selection().head
+    }
+
     /// An input method composes or the pointer holds something: the text is not changed under it.
     pub(crate) fn held_up(&self) -> bool {
         !self.preedit.is_empty() || self.drag.is_some() || self.moving.is_some()

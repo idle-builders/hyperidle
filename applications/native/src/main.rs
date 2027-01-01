@@ -261,6 +261,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= state.poll_sidebar(tx);
     changed |= state.follow_newest(tx);
     changed |= state.poll_pane();
+    changed |= state.poll_cursors(tx);
     state.show_live();
     changed
 }
@@ -376,6 +377,7 @@ fn screen(state: &State, cx: &mut Cx<State>) -> El {
     // The old window walks its history on the mouse's side buttons, and on nothing else.
     screen
         .on_window_focus(|s: &mut State, focused, tx| {
+            s.navigation.knowledge.away = !focused;
             if focused {
                 s.look_at_runner();
             } else {

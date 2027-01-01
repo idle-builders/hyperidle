@@ -329,6 +329,12 @@ fn hear(open: &Mutex<Open>, work: &mpsc::UnboundedSender<Work>, payload: &str) {
         && !huddle.contains('\0')
     {
         Work::Signal { id, to, huddle }
+    } else if let Ok((topic, user, at)) =
+        serde_json::from_str::<(String, String, Option<(u64, u64)>)>(payload)
+        && !topic.contains('\0')
+        && !user.contains('\0')
+    {
+        Work::Cursor { topic, user, at }
     } else if let Ok((topic, thread, _)) =
         serde_json::from_str::<(String, Option<String>, usize)>(payload)
         // Anyone with a role in the same database can send here. A NUL would fail the
@@ -559,6 +565,21 @@ async fn serve(
                             })
                             .map(str::to_owned);
                         Command::Huddle(huddle)
+                    }
+                    // Not answered, whatever it says.
+                    (Some("cursor"), _) => {
+                        let at = match (&msg["version"], &msg["at"]) {
+                            (Value::Null, Value::Null) => None,
+                            (version, at) => match version.as_u64().zip(at.as_u64()) {
+                                Some(place) => Some(place),
+                                None => continue,
+                            },
+                        };
+                        let Some(document) = field("document").filter(|_| !deployment) else {
+                            continue;
+                        };
+                        let topic = format!("typing:{document}");
+                        Command::Cursor { topic, at }
                     }
                     (kind, _) => {
                         // Anything that is not a command comes back word for word.

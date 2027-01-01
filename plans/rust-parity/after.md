@@ -27,7 +27,7 @@ What the comparison left behind: faults of the old app that were copied on purpo
 - A time that is missing or broken shows nothing, not "Invalid Date" or "NaN weeks ago", and what was just saved reads "just now".
 - A workflow takes hours 0–23 and minutes 0–59. A bare hour means minute zero. Cron fields reject out-of-range numbers, backwards ranges and names outside the weekday field.
 - Leaving and joining a huddle quickly connects. Return with unfinished Japanese letters does not send. What is typed while a document is being saved is kept.
-- People write in one document together: each sees the others' typing as it happens, and on the same line the last editor wins. Readers see it about a second after it settles. "Someone else saved this document" is gone for text documents; app pages keep it. Undo takes back only one's own changes.
+- People write in one document together: each sees the others' typing as it happens, and on the same line the last editor wins. Readers see it about a second after it settles. "Someone else saved this document" is gone for text documents; app pages keep it. Undo takes back only one's own changes. Writers see each other's cursors with their names.
 - Dictation details (C61), look and 24 hours of the time picker (WF19), a whole emoji is kept (DO77).
 - A parent task is finished together with its last part. The list of people refreshes when a program makes an agent.
 - Sign-in refuses EdDSA tokens. Limits against strangers: 30 seconds for a request's head, 8 seconds to open the live connection, 4 MB of repeated link text, 2 MB waiting for a live connection that does not read.

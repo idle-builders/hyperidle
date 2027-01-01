@@ -1,6 +1,7 @@
 //! The one task that delivers. It takes all that is queued, looks at the database once and hands
 //! each connection its frames. It never waits for a connection.
 use super::*;
+use crate::changes::ANNOUNCE;
 use crate::visibility::{self, Shared};
 use hyperidle_pg::{Error, Transaction};
 
@@ -11,6 +12,12 @@ pub(super) enum Work {
     Changed {
         topic: String,
         thread: Option<String>,
+    },
+    /// Where `user` has their cursor in the document of `topic`, or that they have none.
+    Cursor {
+        topic: String,
+        user: String,
+        at: Option<(u64, u64)>,
     },
     /// A signal was kept for `to`, in the call `huddle`.
     Signal {
@@ -27,6 +34,11 @@ pub(super) enum Command {
     Subscribe(String),
     Unsubscribe(String),
     Huddle(Option<String>),
+    /// `at` is the version of the document and the byte of its body.
+    Cursor {
+        topic: String,
+        at: Option<(u64, u64)>,
+    },
     Signal {
         huddle: String,
         to: String,
@@ -109,7 +121,7 @@ fn concerned(open: &Open, batch: &[Work]) -> HashMap<u64, (String, String)> {
         match work {
             Work::Idle => {}
             Work::KeysEnded => ids.extend(open.all.keys().copied()),
-            Work::Changed { topic, .. } => {
+            Work::Changed { topic, .. } | Work::Cursor { topic, .. } => {
                 if let Some(followers) = open.followers.get(topic.as_str()) {
                     ids.extend(followers.iter().copied());
                 }
@@ -136,6 +148,21 @@ fn concerned(open: &Open, batch: &[Work]) -> HashMap<u64, (String, String)> {
             open.all
                 .get(&id)
                 .map(|c| (id, (c.actor.clone(), c.hash.clone())))
+        })
+        .collect()
+}
+
+/// The connections of `topic` that are not to end, each with its person and key.
+fn followers(inbox: &Inbox, topic: &str) -> Vec<(u64, String, String)> {
+    let open = inbox.open();
+    open.followers
+        .get(topic)
+        .into_iter()
+        .flatten()
+        .filter_map(|&id| {
+            let c = open.all.get(&id)?;
+            c.out.as_ref()?;
+            Some((id, c.actor.clone(), c.hash.clone()))
         })
         .collect()
 }
@@ -185,6 +212,9 @@ async fn look(
             }
             Work::Changed { topic, thread } => {
                 seen.changed(&ws.inbox, topic, thread).await?;
+            }
+            Work::Cursor { topic, user, at } => {
+                seen.cursor(&ws.inbox, &topic, &user, at).await?;
             }
             Work::Signal { id, to, huddle } => {
                 seen.signal(ws, id, &to, &huddle)
@@ -300,19 +330,7 @@ impl Seen<'_> {
         topic: String,
         thread: Option<String>,
     ) -> Result<(), ()> {
-        let followers: Vec<_> = {
-            let open = inbox.open();
-            open.followers
-                .get(topic.as_str())
-                .into_iter()
-                .flatten()
-                .filter_map(|&id| {
-                    let c = open.all.get(&id)?;
-                    c.out.as_ref()?;
-                    Some((id, c.actor.clone(), c.hash.clone()))
-                })
-                .collect()
-        };
+        let followers = followers(inbox, &topic);
         let frame: Arc<str> = Arc::from(json!({"type":"update","topic":topic}).to_string());
         // Skipping one private discussion must not drop the global subscription.
         let thread = thread.filter(|_| topic == "conversations" || topic.starts_with("task:"));
@@ -354,6 +372,43 @@ impl Seen<'_> {
                 self.sent.insert((id, topic.clone()));
             }
             inbox.open().send(id, Out::Frame(frame.clone()));
+        }
+        Ok(())
+    }
+
+    /// Tells a cursor to who follows the typing and still sees the document. One whose queue is
+    /// full misses it.
+    async fn cursor(
+        &mut self,
+        inbox: &Inbox,
+        topic: &str,
+        user: &str,
+        at: Option<(u64, u64)>,
+    ) -> Result<(), ()> {
+        let Some(document) = topic.strip_prefix("typing:") else {
+            return Ok(());
+        };
+        let mut frame = json!({"type":"cursor","document":document,"user":user});
+        if let Some((version, at)) = at {
+            frame["version"] = version.into();
+            frame["at"] = at.into();
+        }
+        let frame: Arc<str> = frame.to_string().into();
+        for (id, actor, hash) in followers(inbox, topic) {
+            if !self.holds(&actor, &hash) {
+                inbox.open().revoke(id);
+                continue;
+            }
+            match self.may_follow(&actor, topic).await {
+                Ok(true) => inbox.open().push(id, Out::Frame(frame.clone()), true),
+                Ok(false) => {}
+                Err(error) => {
+                    inbox.open().end(id);
+                    if self.tx_aborted(&error) {
+                        return Err(());
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -458,6 +513,28 @@ impl Seen<'_> {
                     let (inbox, actor) = (inbox.clone(), actor.to_owned());
                     tokio::spawn(async move {
                         inbox.clone().leave(left, actor).await;
+                        inbox.open().send(id, Out::Answer(None));
+                    });
+                    return Ok(());
+                }
+                None
+            }
+            Command::Cursor { topic, at } => {
+                // Who follows the typing may see the document.
+                let follows = inbox
+                    .open()
+                    .all
+                    .get(&id)
+                    .is_some_and(|c| c.topics.contains(topic.as_str()));
+                if follows {
+                    let payload = json!([topic, actor, at]).to_string();
+                    let inbox = inbox.clone();
+                    // As a signal: delivery does not wait for the write.
+                    tokio::spawn(async move {
+                        let db = inbox.db.read().await;
+                        if let Err(error) = db.execute(ANNOUNCE, &[&vec![payload]]).await {
+                            crate::log_cause(&error);
+                        }
                         inbox.open().send(id, Out::Answer(None));
                     });
                     return Ok(());

@@ -2,7 +2,9 @@
 //! and editors that write into it by turns.
 
 use super::*;
+use crate::live::{Event, Live as Connection, Order};
 use std::collections::HashMap;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -451,4 +453,191 @@ fn leaving_does_not_publish_if_every_attempt_to_save_was_stale() {
     go(&mut live, "/work/t1");
     live.settle();
     assert!(!live.sent().iter().any(|s| s.starts_with("edit_document ")));
+}
+
+/// What the test's live connection was told, and how it speaks to the window.
+struct Line {
+    told: tokio::sync::mpsc::UnboundedReceiver<Order>,
+    says: Sender<(u64, Event)>,
+}
+
+/// A written window with Maya and a live connection of the test's.
+fn with_cursors(doc: &Shared) -> (Live, Line) {
+    let mut live = join(doc);
+    live.answer(
+        "search_users",
+        r#"[{"id":"maya","name":"Maya Chen","kind":"human"},{"id":"u","name":"Mia Lane","kind":"human"}]"#,
+    );
+    live.rt.update(|s, _| s.changed("users"));
+    loaded(&mut live);
+    let (connection, told, says) = Connection::stand_in();
+    live.rt.state.live = Some(connection);
+    after(&mut live, 0.);
+    (live, Line { told, says })
+}
+
+/// Lets `seconds` pass and everything that follows from them be drawn.
+fn after(live: &mut Live, seconds: f64) {
+    pass(live, seconds);
+    for _ in 0..4 {
+        pass(live, 0.);
+    }
+}
+
+impl Line {
+    fn cursor(&self, live: &mut Live, user: &str, at: Option<(u64, usize)>) {
+        let (document, user) = ("d1".into(), user.into());
+        let event = Event::Cursor { document, user, at };
+        // The first who the connection was told of.
+        self.says.send((1, event)).unwrap();
+        after(live, 0.);
+    }
+
+    /// The cursor frames sent since the last look.
+    fn sent(&mut self) -> Vec<Value> {
+        std::iter::from_fn(|| self.told.try_recv().ok())
+            .filter_map(|order| match order {
+                Order::Send(frame) => Some(body(&frame)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn places(&mut self) -> Vec<Option<u64>> {
+        let sent = self.sent();
+        sent.iter().map(|f| f.get("at")?.as_u64()).collect()
+    }
+}
+
+/// Where the bar of `user` is drawn: left and top.
+fn bar(live: &Live, user: &str) -> Option<(f32, f32)> {
+    let key = format!("mate-{user}");
+    let elements = live.rt.elements();
+    let found = elements
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(&key));
+    found.map(|e| (e.rect[0], e.rect[1]))
+}
+
+#[test]
+fn another_ones_cursor_shows_with_their_name_moves_with_the_text_and_goes() {
+    let doc = shared(TWO);
+    let (mut live, line) = with_cursors(&doc);
+    let second = TWO.find("Second").unwrap();
+    // Neither mine, also from another window, nor one of a person we do not know.
+    line.cursor(&mut live, "u", Some((1, 0)));
+    line.cursor(&mut live, "stranger", Some((1, 0)));
+    assert_eq!((bar(&live, "u"), bar(&live, "stranger")), (None, None));
+    line.cursor(&mut live, "maya", Some((1, second)));
+    let at = bar(&live, "maya").expect("a bar");
+    assert!(live.shows("Maya Chen"), "{:?}", live.shown());
+    line.cursor(&mut live, "maya", Some((1, second + 6)));
+    assert!(bar(&live, "maya").unwrap().0 > at.0);
+
+    // The name goes after a moment, and a sign of life does not bring it back.
+    after(&mut live, 2.1);
+    line.cursor(&mut live, "maya", Some((1, second + 6)));
+    assert!(!live.shows("Maya Chen") && bar(&live, "maya").is_some());
+
+    // A place in a newer text waits for it, and the cursor moves with what is taken in.
+    let before = bar(&live, "maya").unwrap();
+    line.cursor(&mut live, "maya", Some((2, 0)));
+    assert_eq!(bar(&live, "maya"), Some(before));
+    colleague(&doc, |body| format!("Above.\n\n{body}"));
+    live.rt.update(|s, _| s.changed("typing:d1"));
+    loaded(&mut live);
+    after(&mut live, 0.);
+    let moved = bar(&live, "maya").unwrap();
+    assert!(
+        moved.0 < before.0 && moved.1 < before.1,
+        "{before:?} {moved:?}"
+    );
+    assert!(live.shows("Maya Chen"));
+
+    // Gone when they say so, after silence, and when the line is lost.
+    line.cursor(&mut live, "maya", None);
+    assert_eq!(bar(&live, "maya"), None);
+    line.cursor(&mut live, "maya", Some((2, 0)));
+    after(&mut live, 24.);
+    assert!(bar(&live, "maya").is_some());
+    after(&mut live, 1.1);
+    assert_eq!(bar(&live, "maya"), None);
+    line.cursor(&mut live, "maya", Some((2, 0)));
+    line.says.send((1, Event::Dropped)).unwrap();
+    after(&mut live, 0.);
+    assert_eq!(bar(&live, "maya"), None);
+    // And on Done.
+    line.cursor(&mut live, "maya", Some((2, 0)));
+    live.click("document-done");
+    after(&mut live, 0.);
+    live.settle();
+    assert_eq!(bar(&live, "maya"), None);
+}
+
+#[test]
+fn my_cursor_is_told_while_the_text_has_the_keyboard_and_not_too_often() {
+    let doc = shared(TWO);
+    let (mut live, mut line) = with_cursors(&doc);
+    assert_eq!(
+        line.sent(),
+        Vec::<Value>::new(),
+        "nothing without the keyboard"
+    );
+    live.focus("document-text");
+    pass(&mut live, 0.);
+    let first = line.sent();
+    let expected = crate::reader::object([
+        ("type", "cursor".into()),
+        ("document", "d1".into()),
+        ("version", 1.into()),
+        ("at", 0.into()),
+    ]);
+    assert_eq!(first, [expected]);
+
+    // Moves within 0.3 s wait, and then the last place goes out.
+    let right = |live: &mut Live| {
+        live.rt.key(KeyEvent {
+            key: Key::Right,
+            mods: Mods::default(),
+        });
+        pass(live, 0.);
+    };
+    right(&mut live);
+    right(&mut live);
+    assert_eq!(line.places(), []);
+    pass(&mut live, 0.31);
+    pass(&mut live, 0.);
+    assert_eq!(line.places(), [Some(2)]);
+
+    // Unmoved, it is said again every 10 s.
+    pass(&mut live, 9.);
+    pass(&mut live, 0.);
+    assert_eq!(line.places(), []);
+    pass(&mut live, 1.1);
+    pass(&mut live, 0.);
+    assert_eq!(line.places(), [Some(2)]);
+
+    // Someone new is told at once where mine is; someone known is not.
+    pass(&mut live, 0.31);
+    line.cursor(&mut live, "maya", Some((1, 0)));
+    assert_eq!(line.places(), [Some(2)]);
+    pass(&mut live, 0.31);
+    line.cursor(&mut live, "maya", Some((1, 1)));
+    assert_eq!(line.places(), []);
+
+    // The window, the text and the page each take it back.
+    live.rt.window_focus(false);
+    pass(&mut live, 0.);
+    assert_eq!(line.places(), [None]);
+    live.rt.window_focus(true);
+    pass(&mut live, 0.);
+    assert_eq!(line.places(), [Some(2)]);
+    live.focus("document-title");
+    pass(&mut live, 0.);
+    assert_eq!(line.places(), [None]);
+    live.focus("document-text");
+    pass(&mut live, 0.);
+    line.sent();
+    go(&mut live, "/work/t1");
+    assert_eq!(line.places(), [None]);
 }

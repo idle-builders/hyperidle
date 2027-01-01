@@ -244,6 +244,11 @@ pub(super) struct Margin {
     tops: HashMap<String, f32>,
     /// The start and exclusive end of each piece of the text.
     pieces: Vec<(usize, usize)>,
+    /// The others' cursors, the body their places are in, and where each is drawn.
+    mates: Vec<cursors::Drawn>,
+    mates_in: String,
+    mate_places: Vec<Place>,
+    body_left: f32,
     body_top: f32,
     body_layout: ([f32; 3], bool),
 }
@@ -309,6 +314,10 @@ impl Margin {
             placed: None,
             tops: HashMap::new(),
             pieces: Vec::new(),
+            mates: Vec::new(),
+            mates_in: String::new(),
+            mate_places: Vec::new(),
+            body_left: 0.,
             body_top: 0.,
             body_layout: Default::default(),
         }
@@ -557,7 +566,25 @@ impl Margin {
 
     /// Whether anything needs to know where words are.
     fn placing(&self) -> bool {
-        !self.comments.is_empty() || self.picked.is_some() || self.front.as_deref() == Some(NEW)
+        !self.comments.is_empty()
+            || !self.mates.is_empty()
+            || self.picked.is_some()
+            || self.front.as_deref() == Some(NEW)
+    }
+
+    /// Takes the others' cursors, placed in the server's `body`. True where that is a change.
+    pub(super) fn set_mates(&mut self, body: &str, mates: Vec<cursors::Drawn>) -> bool {
+        if mates == self.mates && (mates.is_empty() || body == self.mates_in) {
+            return false;
+        }
+        self.mates = mates;
+        body.clone_into(&mut self.mates_in);
+        true
+    }
+
+    fn mate_places(&self) -> impl Iterator<Item = (&str, &Place)> {
+        let keys = self.mates.iter().map(|m| m.key.as_str());
+        keys.zip(&self.mate_places)
     }
 
     /// Finds every comment's words in `blocks`, whose Markdown is `self.spelled`.
@@ -572,6 +599,21 @@ impl Margin {
                     .and_then(|r| segments.range(r))
                     .map_or_else(Vec::new, |(from, to)| words_between(blocks, from, to));
                 Place { range, words }
+            })
+            .collect();
+        self.mate_places = self
+            .mates
+            .iter()
+            .map(|mate| {
+                let at = cursors::moved(&self.mates_in, spelled, mate.at);
+                let words = segments.place_at(at).map(|p| {
+                    let shown = doc::shown_offset(&blocks[p.block], p.offset);
+                    (p.block, shown..shown)
+                });
+                Place {
+                    range: None,
+                    words: words.into_iter().collect(),
+                }
             })
             .collect();
         self.find_front(blocks, &segments);
@@ -632,6 +674,10 @@ impl Margin {
                 place.words.iter().map(move |w| mark(id, w, open, false))
             })
             .chain(picked.map(|w| mark(PICKED, w, false, true)))
+            .chain(
+                self.mate_places()
+                    .flat_map(|(id, p)| p.words.iter().map(move |w| mark(id, w, false, true))),
+            )
             .collect();
         marks.sort_by_key(|c| c.block);
         marks.into()
@@ -824,6 +870,7 @@ fn read_positions(m: &Margin, tx: &mut Tx, place: bool) {
     let found: Vec<(String, usize)> = m
         .drawn()
         .chain(picked)
+        .chain(m.mate_places())
         .map(|(id, place)| {
             let words = &place.words;
             keys.extend(words.iter().map(|(block, _)| mark_key(id, *block)));
@@ -848,6 +895,8 @@ fn read_positions(m: &Margin, tx: &mut Tx, place: bool) {
             let body_top = text.window_rect[1] - top;
             let mut rest = batch.highlights[2..].iter();
             let mut changed = std::mem::replace(&mut m.body_top, body_top) != body_top;
+            let body_left = text.window_rect[0] - left;
+            changed |= std::mem::replace(&mut m.body_left, body_left) != body_left;
             // read_layout sees the last commit. Ask here, after this page render,
             // so a reply that just arrived is part of the height.
             if place && let Some(id) = m.front.clone() {
@@ -1084,8 +1133,20 @@ pub(super) fn view(state: &State, open: &Open) -> Beside {
         over.push(look::receipt(m.body_top, undo));
     }
     over.extend(m.add_button());
+    let mut grips = m.grips();
+    let edge = m.body_left + m.body_layout.0[0];
+    for mate in &m.mates {
+        if let Some(&[x, y, _, h]) = m.lines.get(&mate.key).and_then(|lines| lines.first()) {
+            grips.extend(look::cursor(
+                &mate.key,
+                [x, y, h],
+                edge,
+                mate.name.as_deref(),
+            ));
+        }
+    }
     Beside {
-        grips: m.grips(),
+        grips,
         column,
         over,
         under_card: m.front.is_some(),

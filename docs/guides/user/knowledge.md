@@ -18,7 +18,7 @@ A text draft opens in edit mode. Apps and published documents open in view mode.
 - In edit mode a format bar floats at the bottom: **Heading · List · Checklist · Table · Quote · Code · Bold · Italic · Link · Mention**.
 - Type `/` at the start of an empty line to add a block. Type `@` to mention someone.
 - It saves by itself as you type.
-- People can write in the same document at once. What others write shows in yours within a second or so. Changes to different lines both stay; if two of you change the same line, the last one wins.
+- People can write in the same document at once. What others write shows in yours within a second or so. Changes to different lines both stay; if two of you change the same line, the last one wins. You see the others’ cursors, each with its name for a moment after that person moves or types.
 - If the server cannot be reached, keep typing: the page says so and sends your text once the server answers again.
 - An app's page is saved on **Done**. If someone else saved it while you were editing, the page says so and keeps your text, so you can copy it and open it again.
 
