@@ -99,7 +99,8 @@ async function finish(child, dir) {
 	// Both sides use the demo company's folder until the end.
 	if (dir === path.join(TEMP, "full")) return;
 	await stopPostgres(dir);
-	remove(dir);
+	// One that did not stop keeps its folder, so that the end of the run can find it.
+	if (!fs.existsSync(path.join(dir, "postgres/postmaster.pid"))) remove(dir);
 }
 
 let cleaning;

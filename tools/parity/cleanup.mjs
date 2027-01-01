@@ -3,9 +3,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
-/** Stops a database left running in any profile of this folder. */
-export async function stopOrphanPostgres(folder) {
-	for (const entry of fs.readdirSync(folder)) await stopPostgres(path.join(folder, entry));
+/** Stops a database left running in any profile of this folder, while `ours` says it is still ours. */
+export async function stopOrphanPostgres(folder, ours = () => true) {
+	for (const entry of fs.readdirSync(folder)) {
+		if (!ours()) return;
+		await stopPostgres(path.join(folder, entry));
+	}
 }
 
 // PostgreSQL has its own process group. A stale postmaster.pid alone cannot identify it.
@@ -46,9 +49,18 @@ if (import.meta.main) {
 			if (fs.readFileSync(lock, "utf8").trim() === String(process.pid)) fs.unlinkSync(lock);
 		} catch {}
 	}
-	if (String(fs.lstatSync(folder, { throwIfNoEntry: false })?.ino) === inode &&
-		(mode === "remove" || fs.readFileSync(path.join(folder, "pid"), "utf8").trim() === mode)) {
-		await stopOrphanPostgres(folder);
+	// A waiting run can take over the folder at any moment.
+	const ours = () => {
+		if (String(fs.lstatSync(folder, { throwIfNoEntry: false })?.ino) !== inode) return false;
+		if (mode === "remove") return true;
+		try {
+			return fs.readFileSync(path.join(folder, "pid"), "utf8").trim() === mode;
+		} catch {
+			return false;
+		}
+	};
+	if (ours()) {
+		await stopOrphanPostgres(folder, ours);
 		if (mode === "remove" && String(fs.lstatSync(folder).ino) === inode) fs.rmSync(folder, { recursive: true });
 	}
 }
