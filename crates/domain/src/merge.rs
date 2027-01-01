@@ -45,7 +45,12 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
         }
         out.extend(others[..others.len() - end].iter().map(|&l| l.into()));
         // Two writers' first words are two paragraphs.
-        if base.is_empty() && start == 0 && end == 0 {
+        if base.is_empty()
+            && start == 0
+            && end == 0
+            && others.last().is_some_and(|l| !l.trim().is_empty())
+            && ours.first().is_some_and(|l| !l.trim().is_empty())
+        {
             out.push("".into());
         }
         out.extend(ours[start..].iter().map(|&l| l.into()));
@@ -196,9 +201,11 @@ fn changes(base: &[&str], side: &[&str]) -> Changes {
         .collect();
     for (a, b) in anchors.into_iter().chain([(base.len(), side.len())]) {
         let mut next = (i, j);
-        let [x, y] =
-            [&keys[0][i..a], &keys[1][j..b]].map(|k| k.iter().map(|k| k.1).collect::<Vec<_>>());
-        for (x, y) in pairs(&x, &y) {
+        let matches = pairs_by(a - i, b - j, |x, y| {
+            let (left, right) = (keys[0][i + x], keys[1][j + y]);
+            likeness(left.1, right.1, left.0 == right.0)
+        });
+        for (x, y) in matches {
             let (x, y) = (i + x, j + y);
             // New lines stand as early as they can, so that both sides agree on where.
             out.put[next.0].extend(next.1..y);
@@ -241,13 +248,13 @@ fn words(line: &str) -> &str {
 }
 
 /// How likely `b` is a changed form of `a`, 0 for not at all.
-fn likeness(a: &str, b: &str) -> usize {
+fn likeness(a: &str, b: &str, same_item: bool) -> usize {
     // Blank lines only decide between what is as likely without them.
-    const WORDS: usize = 16;
-    if a == b {
+    const WORDS: usize = PAIRS.isqrt() + 1;
+    if same_item && a == b {
         return (a.len() * 3 * WORDS).max(1);
     }
-    let marked = usize::from(a.chars().next() == b.chars().next());
+    let marked = usize::from(same_item && a.chars().next() == b.chars().next());
     let [a, b] = [a, b].map(words);
     let (start, end) = ends(a, b);
     // The same start counts double: a joined or split line goes on as its first part.
@@ -346,7 +353,10 @@ fn walk_back(trace: &[Vec<usize>], n: isize, m: isize) -> Vec<(usize, usize)> {
 /// Which texts of a replaced stretch are the changed form of which: the choice of pairs, in
 /// order, that are the most alike.
 pub fn pairs(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
-    let (n, m) = (a.len(), b.len());
+    pairs_by(a.len(), b.len(), |i, j| likeness(a[i], b[j], true))
+}
+
+fn pairs_by(n: usize, m: usize, likeness: impl Fn(usize, usize) -> usize) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     if n * m == 0 || n * m > PAIRS {
         return out;
@@ -356,7 +366,7 @@ pub fn pairs(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
     let mut score = vec![0; n * m];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            let s = likeness(a[i], b[j]);
+            let s = likeness(i, j);
             score[i * m + j] = s;
             let skip = best[at(i + 1, j)].max(best[at(i, j + 1)]);
             let take = if s > 0 { s + best[at(i + 1, j + 1)] } else { 0 };
@@ -420,6 +430,13 @@ mod tests {
             ("a", "a/b/c", "a/d/c", "a/d/b/c"),
             ("a", "a//x//y", "a//x//z", "a//x//z//y"),
             ("", "x", "y", "y//x"),
+            ("", "x/", "y/", "y//x/"),
+            (
+                "1. cat/> 1. cat",
+                "1. cat mine/> 1. cat",
+                "> 1. cat theirs",
+                "1. cat mine/> 1. cat theirs",
+            ),
             ("a", "a//x", "a//y//x", "a//y//x"),
             ("", "題//甲", "題//乙", "題//乙//甲"),
             ("", "甲//😀", "乙//😀", "乙//甲//😀"),
@@ -441,6 +458,13 @@ mod tests {
                 "k2k//k3k boldb//k4k bold",
                 "k2kk3k bold//ak4k bold//a4a",
                 "k2k//k3k boldb//ak4k bold//a4a",
+            ),
+            // Even a long run of blank lines cannot outweigh the matching heading.
+            (
+                "# cat//////////////////- cat",
+                "# cat//////////////////- cat mine",
+                "//////////////////# cat new",
+                "//////////////////# cat new//- cat mine",
             ),
             // Two are as like it: the one with the same marker.
             (
