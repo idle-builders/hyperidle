@@ -413,6 +413,25 @@ fn a_refused_write_goes_again_at_once_on_the_newer_text() {
 }
 
 #[test]
+fn closing_the_window_waits_until_the_last_words_are_sent() {
+    let doc = shared(TWO);
+    let mut live = join(&doc);
+    type_in(&mut live, "document-text", "Mine. ");
+    let (commands, jobs) = std::sync::mpsc::channel();
+    live.rt.state.commands = Some(commands);
+    std::thread::spawn(move || {
+        let client = crate::transport::client();
+        for command in jobs {
+            if let crate::Command::Screen(session, job) = command {
+                job(&client, &session, &|| true);
+            }
+        }
+    });
+    live.rt.update(|s, _| s.close_knowledge());
+    assert_eq!(held(&doc), format!("Mine. {TWO}"));
+}
+
+#[test]
 fn leaving_does_not_publish_if_every_attempt_to_save_was_stale() {
     let mut live = draft();
     live.serve(Box::new(|action, input, _| {
