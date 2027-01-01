@@ -259,6 +259,9 @@ struct Open {
     picking: bool,
     /// What the last change that was not made said.
     problem: Option<String>,
+    /// The same of a save, which the next good one clears: typing must not take away why another
+    /// change was refused.
+    save_problem: Option<String>,
     tried: bool,
     /// The page while it is written.
     editor: Option<writing::Editor>,
@@ -314,6 +317,7 @@ impl Open {
             ),
             picking: false,
             problem: None,
+            save_problem: None,
             tried: false,
             editor: None,
             menu: Default::default(),
@@ -518,9 +522,16 @@ impl Panel {
             match answer {
                 Ok(Some(Ok(version))) => {
                     let saving = open.saving.take().expect("the write just answered");
-                    // Who else has the page hears of typing by itself.
-                    saved = !typing;
-                    open.problem = None;
+                    // A title already on the server succeeds even on an old version. Until
+                    // we read its body, a body edit must still use the version we saw.
+                    let title_only = typing && saving.body.is_none();
+                    saved |= !typing || title_only;
+                    let version = if title_only {
+                        open.version.load(Ordering::Relaxed)
+                    } else {
+                        version
+                    };
+                    open.save_problem = None;
                     open.version.fetch_max(version, Ordering::Relaxed);
                     if let Some(doc) = &mut self.opened {
                         doc.apply(version, saving.title.as_deref(), saving.body.as_deref());
@@ -554,13 +565,13 @@ impl Panel {
                 }
                 Ok(Some(Err(refusal))) => {
                     open.unsent();
-                    open.problem = Some(refusal.why);
+                    open.save_problem = Some(refusal.why);
                     open.after = None;
                     open.discipline = None;
                     open.margin.save_failed();
                 }
                 // Typing is sent again until it is answered, and what waits for it waits on.
-                Ok(None) | Err(_) if typing => open.problem = Some(navigation::UNSENT.into()),
+                Ok(None) | Err(_) if typing => open.save_problem = Some(navigation::UNSENT.into()),
                 Ok(None) => {
                     open.unsent();
                     open.after = None;
@@ -568,7 +579,7 @@ impl Panel {
                 }
                 Err(unsent) => {
                     open.unsent();
-                    open.problem = Some(unsent.into());
+                    open.save_problem = Some(unsent.into());
                     open.after = None;
                     open.margin.save_failed();
                 }
@@ -647,6 +658,7 @@ impl Panel {
                     unsent |= saving.again.is_some();
                 }
                 // What is not yet sent is still written from the text it was typed on.
+                open.newer = None;
                 if !unsent {
                     self.opened = None;
                 }
@@ -655,6 +667,19 @@ impl Panel {
             {
                 open.tried = false;
                 if let Some(doc) = doc {
+                    if let Some(editor) = &open.editor
+                        && editor.app() != doc.app
+                    {
+                        open.newer = None;
+                        if editor.dirty || editor.titled || open.saving.is_some() {
+                            open.problem = Some(
+                                "The document format changed. Copy your edits before leaving."
+                                    .into(),
+                            );
+                            return (true, false);
+                        }
+                        open.editor = None;
+                    }
                     // Other words of a Markdown document are taken in, not put over the page's.
                     let other = self.opened.as_ref().is_some_and(|had| {
                         !had.app
@@ -963,8 +988,7 @@ impl State {
             Some(editor) => {
                 editor.follow(&newer);
                 if editor.dirty || editor.titled {
-                    let now = tx.clock();
-                    editor.due.get_or_insert(now);
+                    editor.schedule(tx);
                 }
                 editor.text.markdown()
             }
@@ -1155,7 +1179,7 @@ impl State {
             }
         });
         if pending.is_none() {
-            open.problem = Some(navigation::UNSENT.into());
+            open.save_problem = Some(navigation::UNSENT.into());
             if again.is_none() {
                 // The page's words are still unsent.
                 if let Some(editor) = open.editor.as_mut().filter(|_| !app) {
@@ -1451,6 +1475,7 @@ fn detail(state: &State, id: &str) -> El {
     let open = panel.open.as_ref().filter(|o| o.id == id);
     let editor = open.and_then(|o| o.editor.as_ref());
     if let Some(open) = open
+        && panel.opened.is_none()
         && let Some(why) = open.view.problem()
     {
         let failed = surfaces::failed(
@@ -1478,7 +1503,12 @@ fn detail(state: &State, id: &str) -> El {
         return page::detail(Some(head), [waiting]);
     };
     let problem = open
-        .and_then(|o| o.problem.as_deref())
+        .and_then(|o| {
+            o.view
+                .problem()
+                .or(o.save_problem.as_deref())
+                .or(o.problem.as_deref())
+        })
         .filter(|why| !why.is_empty())
         .map(problem);
     let mut head = vec![if doc.app {

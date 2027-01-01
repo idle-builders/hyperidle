@@ -22,9 +22,8 @@ const LINK: &str = "document-link";
 /// doc-page.ts `UNTITLED`.
 pub(crate) const UNTITLED: &str = "Untitled";
 
-/// One `edit_document` write that reads the version from `base` when it runs, and advances it
-/// when the server accepts. A save queued on leaving after an in-flight save builds on the version
-/// the first made, so typing while a save is out never looks like someone else's change.
+/// A change queued behind a save on leaving reads its version when it runs. Only the
+/// window can advance the editor's version once it has taken in the changed body.
 pub(super) struct Edit {
     pub(super) base: Arc<AtomicU64>,
     pub(super) id: String,
@@ -51,11 +50,7 @@ impl Request for Edit {
         let body = fields
             .into_iter()
             .filter_map(|(k, v)| Some((k.to_owned(), v?)));
-        let answer = Write("edit_document", Value::Object(body.collect())).run(client, session)?;
-        if let Some(Ok(next)) = answer {
-            self.base.fetch_max(next, Ordering::Relaxed);
-        }
-        Ok(answer)
+        Write("edit_document", Value::Object(body.collect())).run(client, session)
     }
 }
 
@@ -122,6 +117,11 @@ impl Editor {
         }
     }
 
+    pub(super) fn schedule(&mut self, tx: &mut Tx) {
+        let due = *self.due.get_or_insert_with(|| tx.clock().max(self.next));
+        tx.wake_at(due);
+    }
+
     /// The turn to send a Markdown document is taken: the next waits.
     pub(super) fn turn(&mut self, now: f64) {
         self.due = None;
@@ -186,9 +186,7 @@ fn typed(s: &mut State, tx: &mut Tx, what: fn(&mut Editor)) {
     };
     what(editor);
     if !editor.app {
-        let due = editor.due.unwrap_or_else(|| tx.clock().max(editor.next));
-        editor.due = Some(due);
-        tx.wake_at(due);
+        editor.schedule(tx);
     }
 }
 

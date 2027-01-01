@@ -2049,3 +2049,32 @@ fn a_card_below_the_fold_is_reachable_when_opened_for_writing() {
     }
     panic!("Tab skipped the comment");
 }
+
+#[test]
+fn leaving_before_the_window_reads_an_applied_change_preserves_it() {
+    let draft = with(&[("body", BODY), ("status", "proposed")]);
+    let mut live = open_document(&[proposing("1", "c2", SECOND, AFTER, "")], "[]", &draft);
+    click(&mut live, "open-comment-c2");
+    answers(&live, r#"{"document":{"version":2}}"#);
+    live.answer("adjust_thread", r#"{"thread":{"id":"th"}}"#);
+    live.click("comment-apply-1");
+    live.focus("document-text");
+    live.write("Mine. ");
+    live.rt.frame(0.);
+    live.work();
+    live.serve(Box::new(|action, input, _| {
+        if action == "type_document" && body(input)["version"] == 1 {
+            let doc = with(&[("body", APPLIED)]).replace(r#""version":1"#, r#""version":2"#);
+            return Some(format!(
+                r#"={{"ok":false,"problems":[{{"code":"stale","document":{}}}]}}"#,
+                body(&doc)["document"]
+            ));
+        }
+        None
+    }));
+    go(&mut live, "/work/t1");
+    live.settle();
+    let all = live.sent();
+    let last = body(sent(&all, "type_document").last().unwrap());
+    assert_eq!(last["body"], format!("Mine. {APPLIED}"));
+}

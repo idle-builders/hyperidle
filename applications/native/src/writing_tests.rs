@@ -941,7 +941,7 @@ fn navigation_writing_clears_when_field_is_gone_and_other_fields_keep_ime() {
 
 #[test]
 fn edit_document_body_matches_old_editor_across_block_types_and_reverts() {
-    // 1. Canonical doc: type then Backspace, or type then Undo -> sends nothing.
+    // 1. Canonical doc: type then Backspace, or type then Undo -> the original text.
     for undo in [false, true] {
         let mut live = editing();
         type_in(&mut live, "document-text", "x");
@@ -963,9 +963,9 @@ fn edit_document_body_matches_old_editor_across_block_types_and_reverts() {
         pass(&mut live, 1.3);
         // The same text again changes nothing on the server.
         let all = saves(&mut live);
-        assert!(
-            all.iter()
-                .all(|w| word(w, "body") != Some("Trials run 14 days.x")),
+        assert_eq!(
+            all.last().and_then(|w| word(w, "body")),
+            Some("Trials run 14 days."),
             "undo={undo} {all:?}"
         );
         live.click("document-done");

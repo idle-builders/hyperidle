@@ -93,7 +93,10 @@ impl Request for Leave {
             }
             match answer {
                 Some(Ok(next)) => {
-                    version = next;
+                    // A title alone does not confirm the version of the body.
+                    if saving.body.is_some() || saving.publishing {
+                        version = next;
+                    }
                     body = saving.body.unwrap_or(body);
                     // What went out with it is written.
                     typed_title = typed_title.filter(|_| since.0);
@@ -110,7 +113,7 @@ impl Request for Leave {
         // A change queued behind this one was made from this page's text: it must not write over
         // what was merged here.
         let mut merged = false;
-        for _ in 0..TRIES {
+        for attempt in 1..=TRIES {
             if typed_title.is_none() && typed_body.is_none() {
                 break;
             }
@@ -131,6 +134,10 @@ impl Request for Leave {
                     theirs: Some(theirs),
                     ..
                 })) => {
+                    if attempt == TRIES {
+                        crate::transport::begin_write();
+                        return Err(navigation::UNSENT);
+                    }
                     if let Some(mine) = &mut typed_body {
                         let mut editor = Editor::load(mine);
                         editor.take_in(&body, &theirs.body);
@@ -145,7 +152,7 @@ impl Request for Leave {
         if !merged {
             shared.fetch_max(version, Ordering::Relaxed);
         }
-        for _ in 0..TRIES {
+        for attempt in 1..=TRIES {
             if then.is_empty() {
                 break;
             }
@@ -155,6 +162,10 @@ impl Request for Leave {
             fields.insert("version".into(), version.into());
             match Write("edit_document", Value::Object(fields)).run(client, session)? {
                 Some(Err(refusal)) if refusal.stale => {
+                    if attempt == TRIES {
+                        crate::transport::begin_write();
+                        return Err(navigation::UNSENT);
+                    }
                     let read = Call("open_document", object([("id", id.clone().into())]));
                     let now = read.run(client, session)?.and_then(Result::ok);
                     match now.and_then(|d| d.get("document")?.get("version")?.as_u64()) {

@@ -351,3 +351,85 @@ fn the_carets_line_stays_when_a_colleague_writes_above_it() {
     let after = caret(&mut live);
     assert!((after - before).abs() < 2., "{before} {after}");
 }
+
+#[test]
+fn a_title_already_on_the_server_does_not_claim_its_unseen_body() {
+    for leave in [false, true] {
+        let doc = shared(TWO);
+        let mut live = join(&doc);
+        colleague(&doc, |body| format!("{body}\n\nTheirs."));
+        type_in(&mut live, "document-title", " ");
+        pass(&mut live, 0.);
+        live.work();
+        type_in(&mut live, "document-text", "Mine. ");
+        if leave {
+            go(&mut live, "/work/t1");
+        }
+        for _ in 0..3 {
+            pass(&mut live, 0.5);
+            live.settle();
+        }
+        assert_eq!(held(&doc), format!("Mine. {TWO}\n\nTheirs."), "{leave}");
+    }
+}
+
+#[test]
+fn a_document_changed_to_html_or_deleted_keeps_unsent_markdown_available_to_copy() {
+    for answer in [
+        with(&[("format", "html"), ("body", "<p>App</p>")])
+            .replace(r#""version":1"#, r#""version":2"#),
+        "!Document not found".into(),
+    ] {
+        let mut live = editing();
+        live.refuse("type_document", "Cannot save.");
+        type_in(&mut live, "document-text", "Mine. ");
+        pass(&mut live, 0.);
+        live.settle();
+        live.answer("open_document", &answer);
+        live.rt.update(|s, _| s.changed("document:d1"));
+        loaded(&mut live);
+        assert!(has(&live, "document-text"), "{:?}", live.shown());
+        assert_eq!(text(&live), "Mine. Trials run 14 days.");
+        live.click("document-done");
+        live.settle();
+        assert!(!live.sent().iter().any(|s| s.starts_with("edit_document ")));
+    }
+}
+
+#[test]
+fn a_stale_answer_does_not_bypass_the_typing_interval() {
+    let doc = shared(TWO);
+    let mut live = join(&doc);
+    colleague(&doc, |body| format!("{body}\n\nTheirs."));
+    type_in(&mut live, "document-text", "Mine. ");
+    pass(&mut live, 0.);
+    live.work();
+    live.poll_after(0.);
+    live.work();
+    assert_eq!(asked(&doc), 1);
+    pass(&mut live, 0.4);
+    live.settle();
+    assert_eq!(held(&doc), format!("Mine. {TWO}\n\nTheirs."));
+}
+
+#[test]
+fn leaving_does_not_publish_if_every_attempt_to_save_was_stale() {
+    let mut live = draft();
+    live.serve(Box::new(|action, input, _| {
+        if action != "type_document" {
+            return None;
+        }
+        let mut doc = Doc {
+            title: "Pricing".into(),
+            body: "Trials run 14 days.".into(),
+            version: version(&body(input)).unwrap() + 1,
+            ..Doc::default()
+        };
+        Some(write(&mut doc, action, &body(input)))
+    }));
+    type_in(&mut live, "document-text", "Mine. ");
+    live.click("document-publish");
+    go(&mut live, "/work/t1");
+    live.settle();
+    assert!(!live.sent().iter().any(|s| s.starts_with("edit_document ")));
+}
