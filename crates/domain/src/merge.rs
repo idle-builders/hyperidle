@@ -201,34 +201,57 @@ fn split(row: &str) -> Option<Vec<String>> {
 /// A table of a text: its first line and its rows' parts. The second row is the one of dashes.
 type Table = (usize, Vec<Vec<String>>);
 
-/// The code block the text is in after `line`: its mark and how many of them opened it. Only as
-/// many of the same, alone on their line, close it.
-fn fence(open: Option<(char, usize)>, line: &str) -> Option<(char, usize)> {
-    let mut line = line.trim_start_matches([' ', '>']);
+/// What opened a code block: its mark and how many, in how many quotes and how far in.
+#[derive(Clone, Copy)]
+struct Fence {
+    mark: char,
+    long: usize,
+    quotes: usize,
+    column: usize,
+}
+
+/// The code block the text is in after `line`. Only as many of the same marks, alone on their
+/// line and in the same place, close it.
+fn fence(open: Option<Fence>, line: &str) -> Option<Fence> {
+    let mut at = line.trim_start_matches([' ', '>']);
     // It may open behind the marks of list items.
     while open.is_none() {
-        let item = line.trim_start_matches(|c: char| c.is_ascii_digit());
-        let marks: &[char] = if item.len() < line.len() {
-            &['.', ')']
-        } else {
-            &['-', '*', '+']
+        let item = at.trim_start_matches(|c: char| c.is_ascii_digit());
+        let marks: &[char] = match at.len() - item.len() {
+            0 => &['-', '*', '+'],
+            1..=9 => &['.', ')'],
+            _ => break,
         };
         match item
             .strip_prefix(marks)
             .filter(|rest| rest.starts_with(' '))
         {
-            Some(rest) => line = rest.trim_start_matches([' ', '>']),
+            Some(rest) => at = rest.trim_start_matches([' ', '>']),
             None => break,
         }
     }
-    let Some(mark) = line.chars().next().filter(|c| ['`', '~'].contains(c)) else {
+    let Some(mark) = at.chars().next().filter(|c| ['`', '~'].contains(c)) else {
         return open;
     };
-    let rest = line.trim_start_matches(mark);
-    let long = line.len() - rest.len();
+    let rest = at.trim_start_matches(mark);
+    let column = line.len() - at.len();
+    let this = Fence {
+        mark,
+        long: at.len() - rest.len(),
+        quotes: line[..column].matches('>').count(),
+        column,
+    };
     match open {
-        None if long >= 3 && !(mark == '`' && rest.contains('`')) => Some((mark, long)),
-        Some((by, least)) if by == mark && long >= least && rest.trim().is_empty() => None,
+        None if this.long >= 3 && !(mark == '`' && rest.contains('`')) => Some(this),
+        Some(by)
+            if by.mark == mark
+                && this.long >= by.long
+                && this.quotes == by.quotes
+                && column <= by.column + 3
+                && rest.trim_matches([' ', '\t']).is_empty() =>
+        {
+            None
+        }
         _ => open,
     }
 }
@@ -1723,6 +1746,11 @@ mod tests {
             ("```/~~~/```", false),
             ("````/```/`````", false),
             ("- ```/  ```", false),
+            ("```/> ```", true),
+            ("```/    ```", true),
+            ("```/```\u{a0}", true),
+            ("> ```/> ```", false),
+            ("1234567890. ```", false),
             ("``` a `b`", false),
             ("``", false),
         ] {
