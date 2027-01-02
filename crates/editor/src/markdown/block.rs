@@ -165,8 +165,11 @@ impl State<'_> {
 
     fn mark_code(&mut self, from: usize, to: usize, indent: isize) {
         for line in from..to {
-            let at = self.after(line, indent, self.end[line]).0 - self.starts[line];
-            self.kinds[line] = Line::Code { at };
+            let (first, column) = self.after(line, indent, self.end[line]);
+            self.kinds[line] = Line::Code {
+                at: first - self.starts[line],
+                spaces: (column - indent).max(0) as usize,
+            };
         }
     }
 

@@ -45,8 +45,13 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
     let [base, mine, theirs] = texts
         .each_ref()
         .map(|t: &Vec<Cow<str>>| t.iter().map(|l| &**l).collect::<Vec<_>>());
-    let [was, ours, others] =
-        [(&base, 0), (&mine, 1), (&theirs, 2)].map(|(t, k)| keys(t, &kinds[k]));
+    let [was, ours, others] = [(&base, 0), (&mine, 1), (&theirs, 2)].map(|(t, k)| {
+        let key = |j: usize| Key {
+            raw: (t[j] == whole[k][j]).then(|| raw[k][j].trim_end()),
+            ..key(t[j], kinds[k][j])
+        };
+        (0..t.len()).map(key).collect::<Vec<_>>()
+    });
     let (m, t) = (
         changes([&base, &mine], [&was, &ours], &known[0]),
         changes([&base, &theirs], [&was, &others], &known[1]),
@@ -160,8 +165,9 @@ fn moved_into_lost(
 }
 
 /// What a line says: two lines that say the same count as one.
-#[derive(PartialEq)]
 struct Key<'a> {
+    /// As it was written, if that still holds.
+    raw: Option<&'a str>,
     /// In how many quotes a numbered item stands.
     item: Option<usize>,
     /// The row of dashes under a table's header.
@@ -169,8 +175,13 @@ struct Key<'a> {
     says: Cow<'a, str>,
 }
 
-fn keys<'a>(text: &[&'a str], kinds: &[Line]) -> Vec<Key<'a>> {
-    text.iter().zip(kinds).map(|(l, &k)| key(l, k)).collect()
+impl PartialEq for Key<'_> {
+    /// A line written the same is the same, though a line before it may have made it a row.
+    fn eq(&self, other: &Self) -> bool {
+        self.dashes == other.dashes
+            && (self.item == other.item && self.says == other.says
+                || self.raw.is_some() && self.raw == other.raw)
+    }
 }
 
 /// A table row says its cells, whatever the spaces in them, and the row of dashes however many
@@ -179,9 +190,18 @@ fn keys<'a>(text: &[&'a str], kinds: &[Line]) -> Vec<Key<'a>> {
 /// in by one. A line of code says all that stands in it, from where its block starts.
 fn key(line: &str, kind: Line) -> Key<'_> {
     let dashes = matches!(kind, Line::Dashes { .. });
-    let says = |item, says| Key { item, dashes, says };
-    if let Line::Code { at } = kind {
-        return says(None, line[at..].into());
+    let says = |item, says| Key {
+        raw: None,
+        item,
+        dashes,
+        says,
+    };
+    if let Line::Code { at, spaces } = kind {
+        let code = line[at..].trim_end_matches('\r');
+        return match spaces {
+            0 => says(None, code.into()),
+            _ => says(None, format!("{}{code}", " ".repeat(spaces)).into()),
+        };
     }
     let line = line.trim();
     let item = line.trim_start_matches([' ', '>']);
@@ -203,20 +223,12 @@ fn key(line: &str, kind: Line) -> Key<'_> {
 /// What a table cell says; of one of dashes only where its colons are.
 fn said(cell: &str, dashes: bool) -> Cow<'_, str> {
     let cell = cell.trim();
-    if !dashes || !dashed(cell) {
+    if !dashes || !cell.contains('-') || cell.contains(|c| !['-', ':'].contains(&c)) {
         return cell.into();
     }
     let colon = |at: bool| if at { ":" } else { "" };
     let (left, right) = (cell.starts_with(':'), cell.ends_with(':'));
     format!("{}-{}", colon(left), colon(right)).into()
-}
-
-/// A cell of the row under a table's header.
-fn dashed(cell: &str) -> bool {
-    let cell = cell.trim();
-    let cell = cell.strip_prefix(':').unwrap_or(cell);
-    let cell = cell.strip_suffix(':').unwrap_or(cell);
-    !cell.is_empty() && cell.bytes().all(|c| c == b'-')
 }
 
 /// A table row's parts between the `|`s: what stands before it, its cells, and nothing.
@@ -255,7 +267,7 @@ fn whole(line: &str, kind: Line) -> Cow<'_, str> {
         // Right behind a `\` it would be a `|` in the cell.
         out.push_str(if out.ends_with('\\') { " |" } else { "|" });
     }
-    let count = split(&out).map_or(cells, |parts| parts.len() - 2);
+    let count = split(&out).map_or(0, |parts| parts.len() - 2);
     out.extend((count..cells).map(|_| "  |"));
     out.into()
 }
@@ -1132,6 +1144,32 @@ mod tests {
                 "> - | A | B |/>   |-|-|/>   ax|b/> - cx|d",
                 "> - | A | B |/>   |-|-|/>   a|by/> - c|dy",
                 "> - | A | B |/>   |-|-|/>   |ax|by|/> - cx|d",
+            ),
+            ("A|B/-|-/|", "A|B/-|-/|x||", "A|B/-|-/||y|", "A|B/-|-/|x|y|"),
+            // A line under a table is a row of it, and says the same as a paragraph.
+            (
+                "A|B/-|-/a|b//end",
+                "A|B/-|-/a|b/end",
+                "A|B/-|-/a|b//done",
+                "A|B/-|-/a|b/done",
+            ),
+            (
+                "A|B/-|-/a|b//end/more",
+                "A|B/-|-/a|b//done/more",
+                "A|B/-|-/a|b/end/more",
+                "A|B/-|-/a|b/done/more",
+            ),
+            (
+                "```/a/b/```",
+                "```\r/a\r/B\r/```",
+                "```/A/b/```",
+                "```\r/A/B\r/```",
+            ),
+            (
+                "   ```/  x/  ```",
+                "   ```/\tx/  ```",
+                "   ```/  y/  ```",
+                "   ```/\tx/  ```",
             ),
             // Code says its numbers and how far in it stands, but not how far in its block does.
             (

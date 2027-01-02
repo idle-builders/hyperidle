@@ -98,14 +98,15 @@ pub struct Document {
 }
 
 /// What a line of a text is, as far as a merge of lines must know. `at`: how many bytes of it
-/// belong to the quotes and lists around; `cells`: how many its table has beside one another.
+/// belong to the quotes and lists around; `cells`: how many its table has beside one another;
+/// `spaces`: what is left of a tab that is cut there.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Line {
     Text,
     Header { at: usize, cells: usize },
     Dashes { at: usize, cells: usize },
     Row { at: usize, cells: usize },
-    Code { at: usize },
+    Code { at: usize, spaces: usize },
 }
 
 /// What each line of `markdown` is, its lines parted by `\n`.

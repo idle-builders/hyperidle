@@ -171,3 +171,115 @@ fn two_cells_of_a_row_both_stay() {
         &wrong[..wrong.len().min(12)]
     );
 }
+
+/// One changes a word and the text's shape, the other a word in another line: no new word may
+/// go. An old one may come back only where lines became a table by chance.
+#[test]
+fn a_new_word_never_goes() {
+    let mut random = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |n: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random % n as u64) as usize
+    };
+    let words = [
+        "apple", "bread", "chair", "dance", "eagle", "flute", "grape", "house", "igloo", "jelly",
+        "knife", "lemon", "mango", "night", "ocean", "piano", "queen", "river", "sugar", "tiger",
+        "uncle", "voice",
+    ];
+    let shapes = [
+        "W",
+        "W",
+        "W W W",
+        "- W",
+        "  - W",
+        "1. W",
+        "> W",
+        "# W",
+        "",
+        "",
+        "",
+        "```",
+        "    W",
+        "W|W",
+        "|W|W|",
+        "| W | W |",
+        "-|-",
+        "|---|---|",
+        "- [ ] W",
+        "  W",
+        "W | W | W",
+    ];
+    let (mut seen, mut back, mut wrong) = (0, 0, Vec::new());
+    for _ in 0..50_000 {
+        let mut left = words.to_vec();
+        let mut lines: Vec<String> = Vec::new();
+        for _ in 0..3 + next(6) {
+            let mut line = shapes[next(shapes.len())].to_owned();
+            while line.contains('W') && !left.is_empty() {
+                let word = left.swap_remove(next(left.len()));
+                line = line.replacen('W', word, 1);
+            }
+            lines.push(line);
+        }
+        let worded: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i].contains(|c: char| c.is_ascii_alphabetic()))
+            .collect();
+        if worded.len() < 2 {
+            continue;
+        }
+        let (i, j) = (worded[next(worded.len())], worded[next(worded.len())]);
+        if i == j {
+            continue;
+        }
+        let word = |line: &str| {
+            let mut all = line.split(|c: char| !c.is_ascii_alphabetic());
+            all.find(|w| !w.is_empty()).unwrap_or("").to_owned()
+        };
+        let (old_one, old_other) = (word(&lines[i]), word(&lines[j]));
+        let mut one = lines.clone();
+        one[i] = one[i].replacen(&old_one, "Xaver", 1);
+        let blanks: Vec<usize> = (0..one.len()).filter(|&k| one[k].is_empty()).collect();
+        match next(6) {
+            0 if !blanks.is_empty() => {
+                one.remove(blanks[next(blanks.len())]);
+            }
+            1 => one.insert(next(one.len() + 1), String::new()),
+            2 => one.iter_mut().for_each(|l| l.push('\r')),
+            3 => {
+                let at = next(one.len());
+                // In code that would be a change of the other's line.
+                if at != j {
+                    one[at] = format!("  {}", one[at]);
+                }
+            }
+            4 => one.insert(next(one.len() + 1), "added".to_owned()),
+            _ => {}
+        }
+        let mut other = lines.clone();
+        other[j] = other[j].replacen(&old_other, "Yvonne", 1);
+        let [base, one, other] = [lines, one, other].map(|l| l.join("\n"));
+        seen += 1;
+        for (mine, theirs) in [(&one, &other), (&other, &one)] {
+            let merged = merge::lines(&base, mine, theirs);
+            let good = merged.contains("Xaver") && merged.contains("Yvonne");
+            let old = merged.contains(&old_one) || merged.contains(&old_other);
+            let twice = ["Xaver", "Yvonne"]
+                .iter()
+                .any(|w| merged.matches(w).count() > 1);
+            back += usize::from(good && (old || twice));
+            if !good {
+                wrong.push((base.clone(), mine.clone(), theirs.clone(), merged));
+            }
+        }
+    }
+    wrong.sort_by_key(|w| w.0.len());
+    assert!(
+        wrong.is_empty(),
+        "{} of {seen} {:#?}",
+        wrong.len(),
+        wrong[0]
+    );
+    assert!(back * 10_000 < seen, "{back} of {seen}");
+}
