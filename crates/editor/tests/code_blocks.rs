@@ -1,8 +1,7 @@
 //! The merge of two edits tells by itself what is in a code block; it must say the same as our
 //! own reader.
 
-use hyperidle_domain::merge;
-use hyperidle_editor::{Editor, Kind};
+use hyperidle_editor::{Editor, Kind, merge};
 
 #[test]
 fn the_merge_knows_code_blocks_as_the_reader_does() {
@@ -70,10 +69,10 @@ fn the_merge_knows_code_blocks_as_the_reader_does() {
     assert!(in_code > 1000 && in_table > 1000, "{in_code} {in_table}");
 }
 
-/// Rows get a `|` at both ends and as many cells as their header; that must change nothing of
-/// what the editor reads.
+/// Two people change two cells of one row, in whatever form and place it is written: the editor
+/// must read both changes, and nothing else changed.
 #[test]
-fn rows_made_whole_say_the_same() {
+fn two_cells_of_a_row_both_stay() {
     let mut random = 0x9e37_79b9_7f4a_7c15_u64;
     let mut next = |n: usize| {
         random ^= random << 13;
@@ -82,61 +81,93 @@ fn rows_made_whole_say_the_same() {
         (random % n as u64) as usize
     };
     let parts = [
-        "A|B",
-        "a | b",
+        "a|b",
         "|a|b|",
         "|a|",
-        "a|b|",
-        "|a|b",
         "a|b|c",
         "---|---",
-        "-|-",
         "|-|-|",
         ":-|-:",
         "|-|",
-        "--- | ---",
-        "- | -",
         "word",
         "",
+        "",
         "- a|b",
-        "1. a|b",
+        "1. x",
         "  a|b",
         "    a|b",
         "> a|b",
         "> -|-",
-        "> |a|b|",
-        "# a|b",
+        "# x",
         "a\\|b|c",
-        "a\\\\|b",
+        "a|C:\\",
         "|a|b\\|",
-        "`a|b`",
         "```",
         "~~~",
         "  -|-",
-        "- A|B",
         "  ---|---",
-        "**a|b**|c",
         "|",
         "||",
-        "a|",
-        "|a",
-        "---",
-        "<b>a</b>|b",
-        "> - A|B",
+        "- | a | b |",
+        "> - | a | b |",
         ">   -|-",
-        ">   a|b",
+        "---",
     ];
-    let mut wrong = Vec::new();
+    let rows = [
+        "A|B",
+        "|A|B|",
+        "| A | B |",
+        "|A|B",
+        "A|B|",
+        "A|B|c",
+        "A|B|C:\\",
+        "x\\|y|A|B",
+        "#1|A|B",
+        "A||B",
+        "**A**|`B`",
+        "A",
+        "-|A|B",
+    ];
+    let befores = [
+        "", "", "", "  ", "> ", "> - ", "- ", ">   ", "1. ", "   ", "    ",
+    ];
+    let (mut seen, mut wrong) = (0, Vec::new());
     for _ in 0..50_000 {
-        let lines: Vec<&str> = (0..2 + next(5)).map(|_| parts[next(parts.len())]).collect();
-        let base = format!("{}\n\nend", lines.join("\n"));
-        let (mine, theirs) = (format!("{base} x"), format!("start\n\n{base}"));
-        let both = format!("start\n\n{base} x");
-        let merged = merge::lines(&base, &mine, &theirs);
-        if Editor::load(&merged).save() != Editor::load(&both).save() {
-            wrong.push((base, merged));
+        let mut lines: Vec<String> = (0..next(5))
+            .map(|_| parts[next(parts.len())].into())
+            .collect();
+        let before = befores[next(befores.len())];
+        let (head, under) = [("h|i", "-|-"), ("|h|i|", "|-|-|"), ("h|i|j", "-|:-|-")][next(3)];
+        // Behind a list's mark its other lines stand in by as much.
+        let inner = before.replace("- ", "  ").replace("1. ", "   ");
+        lines.extend([format!("{before}{head}"), format!("{inner}{under}")]);
+        for _ in 0..next(3) {
+            lines.push(format!("{inner}{}", ["a|b", "|a|b|", "x"][next(3)]));
+        }
+        lines.push(format!("{inner}{}", rows[next(rows.len())]));
+        lines.extend((0..next(3)).map(|_| parts[next(parts.len())].to_owned()));
+        let base = lines.join("\n");
+        let editor = Editor::load(&base);
+        let cell = |word: &str| editor.blocks().iter().any(|b| b.text() == word);
+        if !cell("A") || !cell("B") {
+            continue;
+        }
+        seen += 1;
+        let (one, other) = (base.replace('A', "X"), base.replace('B', "Y"));
+        let both = Editor::load(&one.replace('B', "Y")).save();
+        for (mine, theirs) in [(&one, &other), (&other, &one)] {
+            let merged = merge::lines(&base, mine, theirs);
+            if Editor::load(&merged).save() != both {
+                wrong.push((base.clone(), merged));
+            }
         }
     }
     wrong.sort_by_key(|w| w.0.len());
-    assert!(wrong.is_empty(), "{} {:#?}", wrong.len(), wrong[0]);
+    assert!(seen > 10_000, "{seen}");
+    assert!(
+        wrong.is_empty(),
+        "{} of {seen} {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(12)]
+    );
 }

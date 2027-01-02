@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::mem::discriminant;
 use std::rc::Rc;
 
-use hyperidle_domain::merge::{ends, lines, pairs, same};
+use crate::merge::{ends, lines, pairs, same};
 
 use crate::{Block, Editor, Frame, Hold, Kind, Pos, Selection, UndoDiff, parse, write};
 

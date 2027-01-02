@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 hyperidle-notify = { path = "../notify" }
 hyperidle-domain = { path = "../domain" }
+hyperidle-editor = { path = "../editor" }
 hyperidle-http = { path = "../http" }
 hyperidle-storage = { path = "../storage" }
 hyperidle-pg = { path = "../pg" }
