@@ -14,6 +14,7 @@ mod history;
 mod html;
 mod links;
 pub mod markdown;
+pub mod merge;
 mod parse;
 mod paste;
 mod structure;

@@ -2,7 +2,7 @@
 //! What the run was given is kept in memory: a program can change the manifest on disk.
 use crate::CancellationToken;
 use crate::actions::Actions;
-use hyperidle_domain::merge;
+use hyperidle_editor::merge;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},

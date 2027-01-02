@@ -1,6 +1,6 @@
 //! The block rules of markdown-it, read line by line.
 
-use super::{CellAlign, MAX_NESTING, References, Token, link};
+use super::{CellAlign, Line, MAX_NESTING, References, Token, link};
 
 /// Cells a table may make up for short rows.
 const MAX_FILLED_CELLS: isize = 0x10000;
@@ -33,6 +33,9 @@ struct State<'a> {
     level: usize,
     tokens: Vec<Token>,
     references: References,
+    /// Where each line of the source starts, and what it is.
+    starts: Vec<usize>,
+    kinds: Vec<Line>,
 }
 
 fn is_blank(c: u8) -> bool {
@@ -45,6 +48,17 @@ fn trim(text: &str) -> &str {
 }
 
 pub(super) fn parse(src: &str) -> (Vec<Token>, References) {
+    let s = read(src);
+    (s.tokens, s.references)
+}
+
+pub(super) fn lines(src: &str) -> Vec<Line> {
+    let mut kinds = read(src).kinds;
+    kinds.resize(src.split('\n').count(), Line::Text);
+    kinds
+}
+
+fn read(src: &str) -> State<'_> {
     let mut s = State {
         src,
         begin: Vec::new(),
@@ -61,6 +75,8 @@ pub(super) fn parse(src: &str) -> (Vec<Token>, References) {
         level: 0,
         tokens: Vec::new(),
         references: References::new(),
+        starts: Vec::new(),
+        kinds: Vec::new(),
     };
     let bytes = src.as_bytes();
     let (mut start, mut shift, mut indent, mut found) = (0, 0, 0, false);
@@ -83,7 +99,7 @@ pub(super) fn parse(src: &str) -> (Vec<Token>, References) {
     // One line past the last, so that looking there needs no care.
     s.push_line(src.len(), src.len(), 0, 0);
     s.tokenize(0, s.line_max);
-    (s.tokens, s.references)
+    s
 }
 
 impl State<'_> {
@@ -93,6 +109,8 @@ impl State<'_> {
         self.shift.push(shift);
         self.indent.push(indent);
         self.offset.push(0);
+        self.starts.push(begin);
+        self.kinds.push(Line::Text);
     }
 
     fn at(&self, pos: usize) -> u8 {
@@ -127,29 +145,44 @@ impl State<'_> {
         pos
     }
 
+    /// Where a line goes on after up to `indent` columns, and how many those were.
+    fn after(&self, line: usize, indent: isize, last: usize) -> (usize, isize) {
+        let start = self.begin[line];
+        let (mut first, mut column) = (start, 0);
+        while first < last && column < indent {
+            let c = self.at(first);
+            if c == b'\t' {
+                column += 4 - (column + self.offset[line] as isize) % 4;
+            } else if c == b' ' || first < start + self.shift[line] {
+                column += 1;
+            } else {
+                break;
+            }
+            first += 1;
+        }
+        (first, column)
+    }
+
+    fn mark_code(&mut self, from: usize, to: usize, indent: isize) {
+        for line in from..to {
+            let (first, column) = self.after(line, indent, self.end[line]);
+            self.kinds[line] = Line::Code {
+                at: first - self.starts[line],
+                spaces: (column - indent).max(0) as usize,
+            };
+        }
+    }
+
     /// The lines `from..to` without up to `indent` columns of each.
     fn lines(&self, from: usize, to: usize, indent: isize, keep_last_end: bool) -> String {
         let mut out = String::new();
         for line in from..to {
-            let start = self.begin[line];
             let last = if line + 1 < to || keep_last_end {
                 (self.end[line] + 1).min(self.src.len())
             } else {
                 self.end[line]
             };
-            let mut first = start;
-            let mut column: isize = 0;
-            while first < last && column < indent {
-                let c = self.at(first);
-                if c == b'\t' {
-                    column += 4 - (column + self.offset[line] as isize) % 4;
-                } else if c == b' ' || first < start + self.shift[line] {
-                    column += 1;
-                } else {
-                    break;
-                }
-                first += 1;
-            }
+            let (first, column) = self.after(line, indent, last);
             // A tab cut in two leaves its other columns as spaces.
             for _ in indent..column {
                 out.push(' ');
@@ -318,6 +351,16 @@ impl State<'_> {
         }
         let outer = std::mem::replace(&mut self.in_paragraph, false);
         self.tokens.push(Token::TableOpen);
+        let cells = aligns.len();
+        let at = |s: &Self, line: usize| s.first(line) - s.starts[line];
+        self.kinds[start] = Line::Header {
+            at: at(self, start),
+            cells,
+        };
+        self.kinds[second] = Line::Dashes {
+            at: at(self, second),
+            cells,
+        };
         self.row(&header, &aligns, true);
         let mut filled: isize = 0;
         let mut line = start + 2;
@@ -340,6 +383,10 @@ impl State<'_> {
                 break;
             }
             self.row(&cells, &aligns, false);
+            self.kinds[line] = Line::Row {
+                at: at(self, line),
+                cells: aligns.len(),
+            };
             line += 1;
         }
         self.tokens.push(Token::TableClose);
@@ -381,6 +428,7 @@ impl State<'_> {
             }
         }
         self.line = last;
+        self.mark_code(start, last, 4 + self.block_indent);
         let text = self.lines(start, last, 4 + self.block_indent, false) + "\n";
         self.tokens.push(Token::Code {
             info: String::new(),
@@ -435,6 +483,7 @@ impl State<'_> {
         }
         let info = info.to_owned();
         self.line = line + usize::from(closed);
+        self.mark_code(start + 1, line, self.indent[start]);
         let text = self.lines(start + 1, line, self.indent[start], true);
         self.tokens.push(Token::Code { info, text });
         true
