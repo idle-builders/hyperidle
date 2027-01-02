@@ -118,8 +118,10 @@ done
 echo "==> Signing"
 for item in "$contents"/Resources/postgres/{lib/*.dylib,bin/*} "$contents"/MacOS/*; do
     case "${item##*/}" in
-        hyperidle-native|speech-helper) "${sign[@]}" --entitlements tools/app-mac/audio.plist "$item" ;;
-        # macOS lets the runner and host post notifications only when they are signed as the app.
+        speech-helper) "${sign[@]}" --entitlements tools/app-mac/audio.plist "$item" ;;
+        # Signed as the app: the window and the host share the saved sign-in without macOS asking,
+        # and the runner and host may post notifications.
+        hyperidle-native) "${sign[@]}" --identifier "$id" --entitlements tools/app-mac/audio.plist "$item" ;;
         hyperidle-host|hyperidle-runner) "${sign[@]}" --identifier "$id" "$item" ;;
         *) "${sign[@]}" "$item" ;;
     esac

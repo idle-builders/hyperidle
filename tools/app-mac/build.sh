@@ -1,5 +1,6 @@
 #!/bin/bash
-# Apple silicon only. Ad hoc signing is for local development.
+# Apple silicon only. Ad hoc signing is for local development: macOS then asks for the Keychain after
+# joining a workspace, and again after every build. SIGN_IDENTITY names a certificate that ends that.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export MACOSX_DEPLOYMENT_TARGET=14.0
@@ -48,14 +49,15 @@ for journal in framework/*/drizzle/meta/_journal.json; do
     cp "$dir"/*.sql "$resources/$dir/"
 done
 for item in "$bin"/* "$resources"/postgres/bin/* "$resources"/postgres/lib/*.dylib; do
-    codesign --force --sign - "$item"
+    codesign --force --sign "${SIGN_IDENTITY:--}" "$item"
 done
-# macOS lets the runner and host post notifications only when they are signed as the app.
-for program in "$bin"/hyperidle-{host,runner}; do
-    codesign --force --sign - --identifier com.hyperidle.native.development "$program"
+# Signed as the app: the window and the host share the saved sign-in without macOS asking, and the
+# runner and host may post notifications.
+for program in "$bin"/hyperidle-{native,host,runner}; do
+    codesign --force --sign "${SIGN_IDENTITY:--}" --identifier com.hyperidle.native.development "$program"
 done
-codesign --force --sign - "$menu"
-codesign --force --sign - "$temp/HyperIdle Development.app"
+codesign --force --sign "${SIGN_IDENTITY:--}" "$menu"
+codesign --force --sign "${SIGN_IDENTITY:--}" "$temp/HyperIdle Development.app"
 codesign --verify --deep --strict "$temp/HyperIdle Development.app"
 mv "$temp/HyperIdle Development.app" "$app"
 echo "$app"
