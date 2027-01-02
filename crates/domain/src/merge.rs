@@ -14,6 +14,12 @@ const PAIRS: usize = 250_000;
 /// counts once. A line both changed is mine; one that was deleted by one and changed by the
 /// other stays, changed. What both put in at one place stays, theirs first.
 pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
+    if mine == base || mine == theirs {
+        return theirs.to_owned();
+    }
+    if theirs == base {
+        return mine.to_owned();
+    }
     let [mut base, mine, theirs] = [base, mine, theirs].map(|s| s.split('\n').collect::<Vec<_>>());
     if base == [""] && mine != [""] && theirs != [""] {
         base.clear();
@@ -21,13 +27,13 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
     let mut texts: [Vec<Cow<str>>; 3] =
         [base, mine, theirs].map(|lines| lines.into_iter().map(Cow::from).collect());
     // Found first: a column put in leaves a gap in the others' row of dashes.
-    let headers = texts.each_ref().map(|t| headers(t));
-    let known = same_columns(&mut texts, &headers);
+    let places = texts.each_mut().map(|t| places(t));
+    let known = same_columns(&mut texts, &places);
     let [base, mine, theirs] = texts
         .each_ref()
         .map(|t: &Vec<Cow<str>>| t.iter().map(|l| &**l).collect::<Vec<_>>());
     let [was, ours, others] =
-        [(&base, 0), (&mine, 1), (&theirs, 2)].map(|(t, k)| keys(t, &headers[k]));
+        [(&base, 0), (&mine, 1), (&theirs, 2)].map(|(t, k)| keys(t, &places[k]));
     let (m, t) = (
         changes([&base, &mine], [&was, &ours], &known[0]),
         changes([&base, &theirs], [&was, &others], &known[1]),
@@ -36,8 +42,6 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
     let mut out: Vec<Cow<str>> = Vec::new();
     // The line before was kept though its side deleted it.
     let mut saved = false;
-    // A line of code is one line, whatever stands in it.
-    let mut code = None;
     for i in 0..=base.len() {
         // A line kept though its side deleted it keeps what parted it from the one before.
         let parted = i > 0 && base[i - 1].trim().is_empty();
@@ -84,7 +88,6 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
         let Some(&line) = base.get(i) else {
             break;
         };
-        code = fence(code, line);
         saved = match (m.to[i], t.to[i]) {
             (Some(a), Some(b)) => {
                 let (mine, theirs) = (mine[a], theirs[b]);
@@ -95,10 +98,11 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
                 } else if ours[a] == was[i] {
                     theirs.into()
                 } else {
-                    let row = code
-                        .is_none()
-                        .then(|| cells(line, mine, theirs, was[i].dashes))
-                        .flatten();
+                    // A line of code is one line, whatever stands in it.
+                    let row = match places[0][i] {
+                        Place::Code(_) => None,
+                        place => cells(line, mine, theirs, place == Place::Dashes),
+                    };
                     row.map_or(mine.into(), Cow::from)
                 });
                 false
@@ -153,20 +157,32 @@ struct Key<'a> {
     says: Cow<'a, str>,
 }
 
-fn keys<'a>(text: &[&'a str], headers: &[usize]) -> Vec<Key<'a>> {
-    let mut out: Vec<Key> = text.iter().map(|l| key(l, false)).collect();
-    for at in headers {
-        out[at + 1] = key(text[at + 1], true);
-    }
-    out
+/// What a line is, as far as it decides what the line says.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Text,
+    /// The first row of a table.
+    Header,
+    Dashes,
+    /// In a code block so far in.
+    Code(usize),
+}
+
+fn keys<'a>(text: &[&'a str], places: &[Place]) -> Vec<Key<'a>> {
+    text.iter().zip(places).map(|(l, &p)| key(l, p)).collect()
 }
 
 /// A table row says its cells, whatever the spaces in them, and the row of dashes however many
 /// there are. A line of a list says its words without the number of an ordered item, as one new
 /// item renumbers all after it, and without the spaces around it: a tenth item moves all others
-/// in by one. Lines of code that differ only in such a number count as one line too.
-fn key(line: &str, dashes: bool) -> Key<'_> {
+/// in by one. A line of code says all that stands in it, from where its block starts.
+fn key(line: &str, place: Place) -> Key<'_> {
+    let dashes = place == Place::Dashes;
     let says = |item, says| Key { item, dashes, says };
+    if let Place::Code(column) = place {
+        let before = line.len() - line.trim_start_matches([' ', '>']).len();
+        return says(None, line[before.min(column)..].into());
+    }
     let line = line.trim();
     let item = line.trim_start_matches([' ', '>']);
     if item.starts_with('|')
@@ -217,7 +233,7 @@ fn split(row: &str) -> Option<Vec<String>> {
         } else {
             out.last_mut().expect("a cell").push(c);
         }
-        escaped = c == '\\' && !escaped;
+        escaped = c == '\\';
     }
     (out.len() > 2).then_some(out)
 }
@@ -234,26 +250,33 @@ struct Fence {
     column: usize,
 }
 
-/// The code block the text is in after `line`. Only as many of the same marks, alone on their
-/// line and in the same place, close it.
-fn fence(open: Option<Fence>, line: &str) -> Option<Fence> {
+/// What stands behind the marks of quotes and list items.
+fn inside(line: &str) -> &str {
     let mut at = line.trim_start_matches([' ', '>']);
-    // It may open behind the marks of list items.
-    while open.is_none() {
+    loop {
         let item = at.trim_start_matches(|c: char| c.is_ascii_digit());
         let marks: &[char] = match at.len() - item.len() {
             0 => &['-', '*', '+'],
             1..=9 => &['.', ')'],
-            _ => break,
+            _ => return at,
         };
         match item
             .strip_prefix(marks)
             .filter(|rest| rest.starts_with(' '))
         {
             Some(rest) => at = rest.trim_start_matches([' ', '>']),
-            None => break,
+            None => return at,
         }
     }
+}
+
+/// The code block the text is in after `line`. Only as many of the same marks, alone on their
+/// line and in the same place, close it.
+fn fence(open: Option<Fence>, line: &str) -> Option<Fence> {
+    let at = match open {
+        None => inside(line),
+        Some(_) => line.trim_start_matches([' ', '>']),
+    };
     let Some(mark) = at.chars().next().filter(|c| ['`', '~'].contains(c)) else {
         return open;
     };
@@ -280,33 +303,131 @@ fn fence(open: Option<Fence>, line: &str) -> Option<Fence> {
     }
 }
 
-/// The lines that are a table's header: a row of as many dashed cells stands under them. Further
-/// down in a table such a row is one as any other, and what is in a code block is no table.
-fn headers(text: &[Cow<str>]) -> Vec<usize> {
-    let parts = |at: usize| split(text[at].trim_end());
-    let mut out = Vec::new();
-    let (mut code, mut table) = (None, false);
-    for at in 0..text.len().saturating_sub(1) {
+/// A line as a table row with a `|` at both ends, as the editor writes it; it may come without.
+/// `words` is what stands behind the marks before it.
+fn framed(line: &str, words: &str) -> Option<String> {
+    let before = line.len() - words.len();
+    let (line, words) = (line.trim_end(), words.trim_end());
+    if split(line)
+        .is_some_and(|parts| parts[0].len() == before && parts[parts.len() - 1].is_empty())
+    {
+        return Some(line.to_owned());
+    }
+    // So far in it may be code.
+    let far = line.starts_with("    ");
+    if far || !words.contains('|') || words.starts_with(['#', '<']) {
+        return None;
+    }
+    let first = if words.starts_with('|') { "" } else { "|" };
+    let mut row = format!("{}{first}{words}", &line[..before]);
+    if !row.ends_with('|') || row.ends_with("\\|") {
+        row.push('|');
+    }
+    split(&row).map(|_| row)
+}
+
+/// What each line is. A row with as many cells of dashes under it is a table's header; further
+/// down in a table such a row is one as any other, and what is in a code block is no table. Gives
+/// every row of a table a `|` at both ends and as many cells as the header, so that it merges by
+/// cells.
+fn places(text: &mut [Cow<str>]) -> Vec<Place> {
+    /// A table's rows: how many parts, in how many quotes, how far in, and behind a list mark.
+    struct Rows {
+        width: usize,
+        quotes: usize,
+        column: usize,
+        item: bool,
+        /// Whether it surely is a table to the editor too, and no paragraph that goes on.
+        sure: bool,
+    }
+    let quotes = |before: &str| before.matches('>').count();
+    // A further row, if the line is one: behind no list mark, and as far in as the header. One
+    // the editor wrote may stand a little aside.
+    let row = |line: &str, table: &Rows| {
+        let words = line.trim_start_matches([' ', '>']);
+        let column = line.len() - words.len();
+        let row = framed(line, words)?;
+        let near = match table.item {
+            true => (table.column..table.column + 4).contains(&column),
+            false => !line.starts_with("    "),
+        };
+        let written = row == line.trim_end();
+        let fits = column == table.column || near && written;
+        (fits && inside(line).len() == words.len() && quotes(&line[..column]) == table.quotes)
+            .then_some(row)
+    };
+    let mut out = vec![Place::Text; text.len()];
+    let (mut code, mut table) = (None, None::<Rows>);
+    for at in 0..text.len() {
         code = fence(code, &text[at]);
-        let row = parts(at).filter(|_| code.is_none());
-        let header = !table
-            && row.as_ref().is_some_and(|row| {
-                parts(at + 1).is_some_and(|under| {
-                    under.len() == row.len() && under[1..under.len() - 1].iter().all(|c| dashed(c))
-                })
-            });
-        if header {
-            out.push(at);
+        if let Some(Fence { column, .. }) = code {
+            out[at] = Place::Code(column);
+            table = None;
+            continue;
         }
-        table = row.is_some() && (table || header);
+        if out[at] == Place::Text && table.is_none() {
+            let line = &text[at];
+            let under = |this: &Rows| {
+                let under = text.get(at + 1).and_then(|next| row(next, this));
+                under.and_then(|under| split(&under)).is_some_and(|under| {
+                    under.len() == this.width && under[1..under.len() - 1].iter().all(|c| dashed(c))
+                })
+            };
+            let level = |column: usize| {
+                let next = text
+                    .get(at + 1)
+                    .map(|l| l.len() - l.trim_start_matches([' ', '>']).len());
+                next == Some(column)
+            };
+            // A table's first cell may start like a list; else it may stand in the list's item.
+            let found = [line.trim_start_matches([' ', '>']), inside(line)]
+                .into_iter()
+                .enumerate()
+                .find_map(|(k, words)| {
+                    let before = &line[..line.len() - words.len()];
+                    let header = framed(line, words)?;
+                    let written = header == line.trim_end();
+                    let this = Rows {
+                        width: split(&header)?.len(),
+                        quotes: quotes(before),
+                        column: before.len(),
+                        item: k > 0,
+                        sure: (at == 0 || blank(&text[at - 1]))
+                            && (written || words == inside(line) && level(before.len())),
+                    };
+                    ((k == 0 || written) && under(&this)).then_some((header, written, this))
+                });
+            let Some((header, written, this)) = found else {
+                continue;
+            };
+            out[at + 1] = Place::Dashes;
+            if written || this.sure {
+                out[at] = Place::Header;
+            }
+            if !written && this.sure {
+                text[at] = header.into();
+            }
+            table = Some(this);
+            continue;
+        }
+        let whole = table.as_ref().and_then(|t| Some((t, row(&text[at], t)?)));
+        let Some((of, mut row)) = whole else {
+            table = None;
+            continue;
+        };
+        let count = split(&row).map_or(0, |parts| parts.len());
+        row.extend((count..of.width).map(|_| "  |"));
+        if of.sure && row != text[at].trim_end() {
+            text[at] = row.into();
+        }
     }
     out
 }
 
-fn tables(text: &[Cow<str>], headers: &[usize]) -> Vec<Table> {
+fn tables(text: &[Cow<str>], places: &[Place]) -> Vec<Table> {
     let parts = |line: &Cow<str>| split(line.trim_end());
     let mut out = Vec::new();
-    for &from in headers {
+    for from in (0..text.len()).filter(|&at| places[at] == Place::Header) {
         let rows: Vec<_> = text[from..].iter().map_while(parts).collect();
         // A line with a `|` right after them may be a row we cannot read.
         let whole = text.get(from + rows.len()).is_none_or(|l| !l.contains('|'));
@@ -420,7 +541,7 @@ fn partners_of_rows(
     };
     let (a, b) = (only(base, |c| c.0), only(side, |c| c.1));
     let [a, b] = [&a, &b].map(|t| t.iter().map(String::as_str).collect::<Vec<_>>());
-    let keys = [&a, &b].map(|t| t.iter().map(|l| key(l, false)).collect::<Vec<_>>());
+    let keys = [&a, &b].map(|t| t.iter().map(|l| key(l, Place::Text)).collect::<Vec<_>>());
     let body = changes([&a, &b], [&keys[0], &keys[1]], &[])
         .to
         .into_iter()
@@ -431,9 +552,9 @@ fn partners_of_rows(
 /// Gives all three forms of a table the same columns where a side put one in or took one out,
 /// so that the rows merge cell by cell. Says for each side which rows of such a table are
 /// which, as a column that went may be what told them apart.
-fn same_columns(texts: &mut [Vec<Cow<str>>; 3], headers: &[Vec<usize>; 3]) -> [Vec<Known>; 2] {
+fn same_columns(texts: &mut [Vec<Cow<str>>; 3], places: &[Vec<Place>; 3]) -> [Vec<Known>; 2] {
     let mut known = [Vec::new(), Vec::new()];
-    let found = [0, 1, 2].map(|k| tables(&texts[k], &headers[k]));
+    let found = [0, 1, 2].map(|k| tables(&texts[k], &places[k]));
     let [were, mine, theirs] = found
         .each_ref()
         .map(|f| f.iter().map(|t| t.1[0].len()).collect::<Vec<_>>());
@@ -1123,6 +1244,40 @@ mod tests {
                 "|N|Q|/|-|-|/|-|-|/|-|---|",
                 "|N|Q|/|-|-|/|-|-|/|-|---|",
             ),
+            // Rows without a `|` at their ends and with fewer cells than the header.
+            ("A|B/|-|-|", "A|B/|---|---|", "A|B/|:-|-|", "|A|B|/|:-|-|"),
+            (
+                "|A|B|/|-|-|/|a|",
+                "|A|B|/|-|-|/|ax|",
+                "|A|B|/|-|-|/|a|b|",
+                "|A|B|/|-|-|/|ax|b|",
+            ),
+            (
+                "A|B/-|-/a|b",
+                "A|B/-|-/ax|b",
+                "A|B/-|-/a|by",
+                "|A|B|/|-|-|/|ax|by|",
+            ),
+            (
+                "> A|B/> -|-/> a|b/> - c|d",
+                "> A|B/> -|-/> ax|b/> - cx|d",
+                "> A|B/> -|-/> a|by/> - c|dy",
+                "> |A|B|/> |-|-|/> |ax|by|/> - cx|d",
+            ),
+            // Code says its numbers and how far in it stands, but not how far in its block does.
+            (
+                "~~~/1. a/~~~",
+                "~~~/2. a/~~~",
+                "~~~/1. b/~~~",
+                "~~~/2. a/~~~",
+            ),
+            ("~~~/a/~~~", "~~~/  a/~~~", "~~~/b/~~~", "~~~/  a/~~~"),
+            (
+                "9. ~~~/   a/   b/   ~~~",
+                "10. ~~~/    a/    b/    ~~~",
+                "9. ~~~/   a/   c/   ~~~",
+                "10. ~~~/    a/   c/    ~~~",
+            ),
             // In a code block a row is a line.
             (
                 "~~~/|A|B|/~~~",
@@ -1435,16 +1590,32 @@ mod tests {
             self.rows.iter().map(row).collect()
         }
 
-        fn text(&self, compact: bool) -> String {
+        /// Written as the editor does, compactly, or without the `|`s and empty cells at a
+        /// row's ends where that says the same.
+        fn text(&self, form: usize) -> String {
             let line = |cells: Vec<String>| {
-                let pad = |c: &String| match compact {
-                    true => c.clone(),
-                    false => format!(" {c} "),
+                let pad = |c: &String| match form {
+                    1 => c.clone(),
+                    _ => format!(" {c} "),
                 };
-                format!("|{}|", cells.iter().map(pad).collect::<Vec<_>>().join("|"))
+                let full = |cells: &[String]| {
+                    format!("|{}|", cells.iter().map(pad).collect::<Vec<_>>().join("|"))
+                };
+                let words = cells.iter().rposition(|c| !c.is_empty()).unwrap_or(0) + 1;
+                let header = cells == self.values()[0];
+                match form {
+                    2 if words > 1 && !["", "-"].contains(&&*cells[0]) => {
+                        if header && words < cells.len() {
+                            return full(&cells);
+                        }
+                        cells[..words].join(" | ")
+                    }
+                    2 if !header => full(&cells[..words]),
+                    _ => full(&cells),
+                }
             };
             let mut out: Vec<String> = self.values().into_iter().map(line).collect();
-            let dash = if compact { "-" } else { "---" };
+            let dash = if form == 1 { "-" } else { "---" };
             out.insert(1, line(vec![dash.to_owned(); self.columns.len()]));
             format!("before\n\n{}\n\nafter", out.join("\n"))
         }
@@ -1745,12 +1916,17 @@ mod tests {
     fn read_table(text: &str) -> Vec<Vec<String>> {
         let mut rows: Vec<Vec<String>> = text
             .lines()
-            .filter(|l| l.starts_with('|'))
+            .filter(|l| l.contains('|'))
             .map(|l| {
-                let cells = l[1..l.len() - 1].split('|');
+                let l = l.trim();
+                let l = l.strip_prefix('|').unwrap_or(l);
+                let cells = l.strip_suffix('|').unwrap_or(l).split('|');
                 cells.map(|c| c.trim().to_owned()).collect()
             })
             .collect();
+        let width = rows.first().map_or(0, Vec::len);
+        rows.iter_mut()
+            .for_each(|r| r.resize(width.max(r.len()), String::new()));
         if rows.len() > 1 && rows[1].iter().all(|c| c.starts_with('-')) {
             rows.remove(1);
         }
@@ -1773,10 +1949,10 @@ mod tests {
                 continue;
             }
             let mine = random.below(2);
-            let compact = [random.below(3) == 0, random.below(3) == 0];
-            let base = round.base.text(false);
-            let ours = round.sides[mine].text(compact[0]);
-            let theirs = round.sides[1 - mine].text(compact[1]);
+            let forms = [(); 3].map(|()| [0, 0, 1, 2][random.below(4)]);
+            let base = round.base.text(forms[2]);
+            let ours = round.sides[mine].text(forms[0]);
+            let theirs = round.sides[1 - mine].text(forms[1]);
             let merged = lines(&base, &ours, &theirs);
             if read_table(&merged) != round.meant(mine) {
                 wrong += 1;
