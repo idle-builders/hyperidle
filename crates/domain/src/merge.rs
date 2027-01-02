@@ -341,11 +341,12 @@ fn places(text: &mut [Cow<str>]) -> Vec<Place> {
         sure: bool,
     }
     let quotes = |before: &str| before.matches('>').count();
+    let column = |line: &str| line.len() - line.trim_start_matches([' ', '>']).len();
     // A further row, if the line is one: behind no list mark, and as far in as the header. One
     // the editor wrote may stand a little aside.
     let row = |line: &str, table: &Rows| {
-        let words = line.trim_start_matches([' ', '>']);
-        let column = line.len() - words.len();
+        let column = column(line);
+        let words = &line[column..];
         let row = framed(line, words)?;
         let near = match table.item {
             true => (table.column..table.column + 4).contains(&column),
@@ -373,12 +374,6 @@ fn places(text: &mut [Cow<str>]) -> Vec<Place> {
                     under.len() == this.width && under[1..under.len() - 1].iter().all(|c| dashed(c))
                 })
             };
-            let level = |column: usize| {
-                let next = text
-                    .get(at + 1)
-                    .map(|l| l.len() - l.trim_start_matches([' ', '>']).len());
-                next == Some(column)
-            };
             // A table's first cell may start like a list; else it may stand in the list's item.
             let found = [line.trim_start_matches([' ', '>']), inside(line)]
                 .into_iter()
@@ -393,7 +388,9 @@ fn places(text: &mut [Cow<str>]) -> Vec<Place> {
                         column: before.len(),
                         item: k > 0,
                         sure: (at == 0 || blank(&text[at - 1]))
-                            && (written || words == inside(line) && level(before.len())),
+                            && (written
+                                || words == inside(line)
+                                    && text.get(at + 1).map(|l| column(l)) == Some(before.len())),
                     };
                     ((k == 0 || written) && under(&this)).then_some((header, written, this))
                 });
@@ -417,7 +414,7 @@ fn places(text: &mut [Cow<str>]) -> Vec<Place> {
         };
         let count = split(&row).map_or(0, |parts| parts.len());
         row.extend((count..of.width).map(|_| "  |"));
-        if of.sure && row != text[at].trim_end() {
+        if of.sure && column(&row) == of.column && row != text[at].trim_end() {
             text[at] = row.into();
         }
     }
