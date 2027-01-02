@@ -47,7 +47,7 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
         .map(|t: &Vec<Cow<str>>| t.iter().map(|l| &**l).collect::<Vec<_>>());
     let [was, ours, others] = [(&base, 0), (&mine, 1), (&theirs, 2)].map(|(t, k)| {
         let key = |j: usize| Key {
-            raw: (t[j] == whole[k][j]).then(|| raw[k][j].trim_end()),
+            raw: (t[j] == whole[k][j]).then(|| raw[k][j].trim_end_matches('\r')),
             ..key(t[j], kinds[k][j])
         };
         (0..t.len()).map(key).collect::<Vec<_>>()
@@ -1170,6 +1170,13 @@ mod tests {
                 "   ```/\tx/  ```",
                 "   ```/  y/  ```",
                 "   ```/\tx/  ```",
+            ),
+            // In code a space at the end counts.
+            (
+                "```sh/a.org \\ /  -o out/```",
+                "```sh/a.org \\/  -o out/```",
+                "```sh/a.com \\ /  -o out/```",
+                "```sh/a.org \\/  -o out/```",
             ),
             // Code says its numbers and how far in it stands, but not how far in its block does.
             (
